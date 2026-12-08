@@ -4,8 +4,8 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import type { Driver, Options } from "../../gen/cloud__shared__metering.conformance.ts";
 import type { Event, FundingLane, Hold } from "../../gen/cloud__shared__metering.ts";
 import type { HoldKey } from "../../gen/cloud__shared__types.ts";
-import { defaultCatalog } from "../../gen/cloud__billing__plans.ts";
 import { addCredits, fundsRows, readFunds, stepFunds } from "../../src/billing/funds.vibe";
+import { planCatalogOf } from "../../src/billing/plans.vibe";
 import { assignSponsoredGrant, issueComplimentaryCompute } from "../../src/billing/grant-codes.vibe";
 import { laneFor } from "../../src/billing/policy.vibe";
 import { stepAccount } from "../../src/identity/accounts.vibe";
@@ -21,6 +21,8 @@ const holds = new Map<string, { readonly key: HoldKey; readonly physicalKey: str
 const sponsorshipDeployment = Layer.unwrap(Effect.map(parseProfile(testProfile("https://providers.example.com")), (profile) =>
   deploymentLayer(profile, "staging")
 )).pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(secrets))));
+// The catalog the test profile sells, as the application reads it.
+const soldCatalog = Effect.runSync(Effect.map(parseProfile(testProfile("https://providers.example.com")), (profile) => planCatalogOf(profile.environments.staging)));
 let requests = 0;
 
 const owner = (key: string) => ({ organizationId: `org-${key}`, userId: `user-${key}` });
@@ -84,7 +86,7 @@ async function fundOrganization(key: string, lane: FundingLane, allowanceAvailab
   if (lane === "Refused") return;
   const period = `period-${organizationId}`;
   const columns = (status: string) => () => ({ organization_id: organizationId, status, period_start: 0, period_end: periodEnd, updated_at: 0 });
-  const opened = must("opening the allowance period", await cloud.run(within((tx) => stepRow(tx, periodRows, period, { type: "openRenewal", invoiceId: "conformance", planKey: "ProMonthly", startsAt: 0, endsAt: periodEnd, planCatalog: defaultCatalog }, columns("open")))));
+  const opened = must("opening the allowance period", await cloud.run(within((tx) => stepRow(tx, periodRows, period, { type: "openRenewal", invoiceId: "conformance", planKey: "ProMonthly", startsAt: 0, endsAt: periodEnd, planCatalog: soldCatalog }, columns("open")))));
   if (opened.state.available < allowanceAvailable) throw new Error(`no plan includes an allowance of ${allowanceAvailable}`);
   const spent = opened.state.available - allowanceAvailable;
   if (spent > 0) {

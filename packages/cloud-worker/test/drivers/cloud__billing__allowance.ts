@@ -3,7 +3,6 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import type { Driver, Options } from "../../gen/cloud__billing__allowance.conformance.ts";
 import type { Event, Period } from "../../gen/cloud__billing__allowance.ts";
 import type { PlanCatalog, PlanCommercials } from "../../gen/cloud__billing__plans.ts";
-import { centsOf } from "../../gen/cloud__shared__types.ts";
 import { adjustForUpgrade, changeInvoiceAllowance, closePeriods, grantMonthKey, openGrantMonth, openRenewal, sweepAllowance, type Closing, type PeriodStep } from "../../src/billing/allowance.vibe";
 import { InvalidAllowancePeriod, renewalKey } from "../../src/billing/stripe-ledger.vibe";
 import { Deployment, deploymentLayer, parseProfile } from "@elizaos/cloud";
@@ -31,7 +30,8 @@ const deployed = <A, E>(body: (tx: Tx) => Effect.Effect<A, E, Deployment>) => Ef
   return yield* within((tx) => Effect.provideService(body(tx), Deployment, settings));
 });
 
-const termsOf = (sold: PlanCommercials) => ({ name: sold.name, amountCents: centsOf(sold.priceMicros), allowanceMicros: sold.allowanceMicros });
+// The model prices in micros, the profile in cents; every catalog the model samples is in whole cents.
+const termsOf = (sold: PlanCommercials) => ({ name: sold.name, amountCents: Math.trunc(sold.priceMicros / 10_000), allowanceMicros: sold.allowanceMicros });
 
 // The model's event names the catalog the deployment sells; the shell reads it from the profile, so each step runs under a profile selling exactly that catalog.
 const sellingAt = <A, E>(planCatalog: PlanCatalog, body: (tx: Tx) => Effect.Effect<A, E, Deployment>) => Effect.gen(function* () {
