@@ -1,13 +1,13 @@
 // spec/cloud/billing/subscriptions.md, "Story: Keep my plan as the provider says it is"; spec/cloud/billing/allowance.md, "Story: Spend my plan's allowance before my credits, and never carry it over"
 import Stripe from "stripe"
 import { workerFetch } from "../worker-platform.ts"
-import { amountCentsOf } from "../../gen/cloud__billing__plans.effect.vibe"
 import type { Payment, SubscriptionObservation } from "./stripe-ledger.vibe"
 
 export type StripeCatalog = {
   STRIPE_PRICE_ID: string
   STRIPE_PRODUCT_ID: string
   STRIPE_PLAN: "plus_monthly" | "pro_monthly"
+  STRIPE_AMOUNT_CENTS: number
   CLOUD_ENVIRONMENT: "staging" | "production"
 }
 
@@ -113,13 +113,12 @@ async function observeCatalog(stripe: Stripe, catalog: readonly [StripeCatalog, 
 
 async function catalogMatches(stripe: Stripe, env: StripeCatalog, forSale: boolean) {
   if (env.STRIPE_PLAN !== "plus_monthly" && env.STRIPE_PLAN !== "pro_monthly") return false
-  const plan = env.STRIPE_PLAN === "plus_monthly" ? "PlusMonthly" : "ProMonthly"
   const price = await stripe.prices.retrieve(env.STRIPE_PRICE_ID, { expand: ["product"] })
   const product = price.product
   return typeof product === "object" && !product.deleted && product.id === env.STRIPE_PRODUCT_ID &&
     (!forSale || (product.active && price.active)) && price.livemode === (env.CLOUD_ENVIRONMENT === "production") &&
     product.livemode === price.livemode && price.type === "recurring" && price.currency === "usd" &&
-    price.unit_amount === amountCentsOf(plan) && price.billing_scheme === "per_unit" && price.transform_quantity === null &&
+    price.unit_amount === env.STRIPE_AMOUNT_CENTS && price.billing_scheme === "per_unit" && price.transform_quantity === null &&
     price.recurring?.interval === "month" && price.recurring.interval_count === 1 && price.recurring.usage_type === "licensed" &&
     price.recurring.trial_period_days === null
 }

@@ -8,6 +8,7 @@ import { readStripeSubscription, stripeClient } from "../src/billing/stripe-obse
 import type { BillingSnapshot } from "../src/billing/snapshot.vibe"
 import { commandIdOf, type CommandView } from "../src/billing/commands.vibe"
 import { quoteOf, type Command } from "../gen/cloud__billing__subscriptionCommands.effect.vibe"
+import { defaultCatalog } from "../gen/cloud__billing__plans.effect.vibe"
 import { initial as initialSubscription } from "../gen/cloud__billing__subscriptions.effect.vibe"
 import { claim, initial as initialReceipt, prepare, receiveReply, send, type ProviderReply } from "../gen/cloud__shared__dispatchOnce.effect.vibe"
 import { requestDigest } from "../src/shared/dispatch-once.vibe"
@@ -499,7 +500,7 @@ effect function paidCheckout(cloud: HttpFixture, fake: StripeFake, organizationI
   const paid = try Effect.try(() => fake.completeSession(checkout.id))
   try check(() => assert.equal(paid.kind, "paid"))
   const readProvider = promise(() => readStripeSubscription(stripe, {
-    STRIPE_PLAN: plan, STRIPE_PRICE_ID: price.priceId, STRIPE_PRODUCT_ID: price.productId, CLOUD_ENVIRONMENT: "staging"
+    STRIPE_PLAN: plan, STRIPE_PRICE_ID: price.priceId, STRIPE_PRODUCT_ID: price.productId, STRIPE_AMOUNT_CENTS: price.unitAmount, CLOUD_ENVIRONMENT: "staging"
   }, customer.id))
   return { stripe, customerId: customer.id, subscriptionId: paid.subscription.id, checkoutId: checkout.id, readProvider }
 }
@@ -507,7 +508,7 @@ effect function paidCheckout(cloud: HttpFixture, fake: StripeFake, organizationI
 effect function paidReviewSubscription(cloud: HttpFixture, fake: StripeFake, organizationId: string, plan: "plus_monthly" | "pro_monthly", now: number) {
   const { checkoutId, readProvider } = try paidCheckout(cloud, fake, organizationId, plan)
   const { observation } = try readProvider
-  return try cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observation, now, { kind: "Checkout", checkoutId }))
+  return try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observation, now, { kind: "Checkout", checkoutId })))
 }
 
 effect function subscriptionClock() {
@@ -703,7 +704,7 @@ describe("Node subscriptions", () => {
       try sync(() => provider.renew(direct.subscriptionId, "paid"))
       const latePaid = try refresh(afterGrace)
       const paidObservation = try cloud.inside(cloud.store.transaction((tx) => observeSubscription(tx, "org-direct-schedule")))
-      try cloud.store.transaction((tx) => reconcileSubscription(tx, "org-direct-schedule", paidObservation, afterGrace))
+      try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, "org-direct-schedule", paidObservation, afterGrace)))
       const paid = try cloud.call("/api/v1/billing/limits", lateToken)
       const unpaidSnapshot = (unpaid.body as { data: BillingSnapshot }).data
       const paidSnapshot = (paid.body as { data: BillingSnapshot }).data
@@ -764,14 +765,14 @@ describe("Node subscriptions", () => {
       const historicalQuote = "quo_" + "a".repeat(32), reviewId = "quo_" + "b".repeat(32)
       const appliedId = "cmd_" + "c".repeat(32), undoId = "cmd_" + "e".repeat(32), currentId = "cmd_" + "7".repeat(32)
       const subscription = { ...initialSubscription, planKey: "PlusMonthly" as const, periodStart: now - 4 * minuteMs, periodEnd: now + 60 * minuteMs }
-      const quote = quoteOf(subscription, "UpgradeCommand", "ProMonthly", historicalQuote, 100, now - 1000)
+      const quote = quoteOf(defaultCatalog, subscription, "UpgradeCommand", "ProMonthly", historicalQuote, 100, now - 1000)
       const oldUpgrade = { phase: "Applied", kind: "UpgradeCommand", commandId: appliedId, subscriptionId: "sub_retained_plan",
         createdAt: now, expectedRevision: 2, resultRevision: 3, quote,
         receipt: subscriptionChangeReceipt(organization, user, appliedId, requestDigest({ kind: "UpgradeCommand", quoteId: historicalQuote }), now, { tag: "ShowsEffect" })
       } satisfies Omit<Command, "schedule">
       const oldUndo = { phase: "Running", kind: "UndoCommand", commandId: undoId, subscriptionId: "sub_retained_undo",
         createdAt: now - minuteMs, expectedRevision: 4, resultRevision: 0,
-        quote: quoteOf(subscription, "UndoCommand", "PlusMonthly", reviewId, 0, now - minuteMs - 1000),
+        quote: quoteOf(defaultCatalog, subscription, "UndoCommand", "PlusMonthly", reviewId, 0, now - minuteMs - 1000),
         receipt: subscriptionChangeReceipt(organization, user, undoId,
           requestDigest({ kind: "UndoCommand", subscriptionId: "sub_retained_undo", expectedRevision: 4, quoteId: reviewId }), now - minuteMs, { tag: "Unclear" })
       } satisfies Omit<Command, "schedule">
@@ -831,7 +832,11 @@ describe("Node subscriptions", () => {
       }, now - 3 * minuteMs)))
       const original = try paidReviewSubscription(cloud, stripe, "org-upgrader", "plus_monthly", now)
       const lostSource = try paidReviewSubscription(cloud, stripe, "org-recovering", "plus_monthly", now)
+      // Both orgs' paid periods open in the deployment's format. An older Worker wrote the upgrader's in the old invoice/ format, so it is moved there.
+      try sql(cloud, "UPDATE allowance_periods SET key='invoice/' || substring(key,17) WHERE organization_id='org-upgrader' AND starts_with(key,'renewal/staging/') AND key<>$1", [historical.key])
       try sql(cloud, "UPDATE allowance_periods SET key='renewal/staging/' || substring(key,9) WHERE organization_id='org-recovering' AND starts_with(key,'invoice/')", [])
+      const formats = try sql(cloud, "SELECT organization_id,split_part(key,'/',1) AS format FROM allowance_periods WHERE key<>$1 ORDER BY organization_id", [historical.key])
+      try check(() => assert.deepStrictEqual(formats, [{ organization_id: "org-recovering", format: "renewal" }, { organization_id: "org-upgrader", format: "invoice" }]))
       const initial = try sql(cloud, "SELECT organization_id,key,state FROM allowance_periods ORDER BY organization_id,key", [])
       const quote = try cloud.call(root + "/review", buyer, { json: { targetPlanKey: "pro_monthly", subscriptionId: original.subscriptionId, expectedSubscriptionRevision: original.revision } })
       const { quoteId } = try Schema.decodeUnknownEffect(Schema.Struct({ quoteId: Schema.String }))(quote.body)
@@ -839,7 +844,7 @@ describe("Node subscriptions", () => {
       try retainedPlanHistory(cloud, now)
       const retainedKey = "already-confirmed"
       const retainedId = commandIdOf("org-upgrader", "upgrader", retainedKey)
-      const retainedQuote = quoteOf(original, "UpgradeCommand", "ProMonthly", "quo_" + "9".repeat(32), 100, now - minuteMs)
+      const retainedQuote = quoteOf(defaultCatalog, original, "UpgradeCommand", "ProMonthly", "quo_" + "9".repeat(32), 100, now - minuteMs)
       const retained = { phase: "Applied", kind: "UpgradeCommand", commandId: retainedId, subscriptionId: original.subscriptionId,
         createdAt: now - minuteMs, expectedRevision: original.revision, resultRevision: original.revision + 1, quote: retainedQuote,
         receipt: subscriptionChangeReceipt("org-upgrader", "upgrader", retainedId,
@@ -898,12 +903,12 @@ describe("Node subscriptions", () => {
         clock.set(afterRollover)
       })
       const customerId = lostSource.customer.tag === "PinnedCustomer" ? lostSource.customer.customerId : ""
-      try cloud.store.transaction((tx) => reconcileSubscription(tx, "org-recovering", {
+      try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, "org-recovering", {
         customerId, subscriptionId: lostSource.subscriptionId, plan: "plus_monthly", status: "active",
         startsAt: futureStart, endsAt: futureEnd, cancelAtPeriodEnd: false, latestInvoice: "PeriodInvoicePaid",
         payment: { id: "in_later_renewal", startsAt: futureStart, endsAt: futureEnd, condition: "paid" }
-      }, afterRollover))
-      const rolled = try sql(cloud, "SELECT state FROM allowance_periods WHERE key='invoice/in_later_renewal'", [])
+      }, afterRollover)))
+      const rolled = try sql(cloud, "SELECT state FROM allowance_periods WHERE key='renewal/staging/in_later_renewal'", [])
       const renewed = sessionToken("z")
       try session(cloud, "recovering", renewed, { ...live, authAt: afterRollover,
         accessExpiresAt: afterRollover + minuteMs * 15, refreshExpiresAt: afterRollover + minuteMs * 60 }, afterRollover)
@@ -925,8 +930,9 @@ describe("Node subscriptions", () => {
         assert.deepStrictEqual([status(applied), history.status, providerWrites, nextPage, periodAfter.periodStart, periodAfter.periodEnd],
           ["succeeded", 200, 2, true, futureStart, futureEnd])
         assert.deepStrictEqual(final.find((row) => row.key === historical.key)?.state, initial.find((row) => row.key === historical.key)?.state)
-        assert.deepStrictEqual(final.find((row) => row.key === "invoice/in_later_renewal")?.state, rolled[0]?.state)
-        assert.deepStrictEqual(final.filter((row) => row.key !== historical.key && row.key !== "invoice/in_later_renewal").map((row) => [row.organization_id, Number(row.adjustment)]),
+        assert.strictEqual(rolled.length, 1)
+        assert.deepStrictEqual(final.find((row) => row.key === "renewal/staging/in_later_renewal")?.state, rolled[0]?.state)
+        assert.deepStrictEqual(final.filter((row) => row.key !== historical.key && row.key !== "renewal/staging/in_later_renewal").map((row) => [row.organization_id, Number(row.adjustment)]),
           [["org-recovering", 65_000_000], ["org-upgrader", 65_000_000]])
         assert.deepStrictEqual(receipts, [
           { stripe_invoice_id: "in_upgrade1", stripe_request_id: "req_upgrade1" },
@@ -1024,7 +1030,7 @@ describe("Node subscriptions", () => {
     const legacy = { customerId, subscriptionId, planKey: observation.plan, status: observation.status, periodEnd: observation.endsAt }
     try sql(cloud, "INSERT INTO subscriptions (key,state,revision,status,plan_key,customer_id,provider_subscription_id,period_end,updated_at) VALUES ($1,$2,3,$3,$4,$5,$6,$7,$8)",
       [organizationId, JSON.stringify(legacy), legacy.status, legacy.planKey, legacy.customerId, subscriptionId, legacy.periodEnd, now])
-    const opened = try cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observation, now))
+    const opened = try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observation, now)))
     const before = try cloud.call("/api/v1/billing/limits", token)
     const beforeSnapshot = (before.body as { data: BillingSnapshot }).data
     const cancel = "/api/v1/subscriptions/cancel"
@@ -1035,7 +1041,7 @@ describe("Node subscriptions", () => {
     const cancelDispatches = try sync(() => cloud.fakes.seen.filter((request) => request.method === "POST" && request.path.endsWith("/subscriptions/" + subscriptionId)).length)
     const receipt = canceled.body as CommandView
     const observed = try readProvider
-    const current = try cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observed.observation, now + 1000))
+    const current = try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, observed.observation, now + 1000)))
     const after = try cloud.call("/api/v1/billing/limits", token)
     const afterSnapshot = (after.body as { data: BillingSnapshot }).data
     const staleRevision = try cloud.call(cancel, token, { json: { ...json, idempotencyKey: "stale-after-cancel" } })
@@ -1070,7 +1076,7 @@ describe("Node subscriptions", () => {
     const compatibleReceipt = compatible.body as CommandView
     const ended = try promise(() => stripe.subscriptions.cancel(subscriptionId))
     const terminal = try readProvider
-    try cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, terminal.observation, now + 2000))
+    try cloud.inside(cloud.store.transaction((tx) => reconcileSubscription(tx, organizationId, terminal.observation, now + 2000)))
     const revoked = try cloud.call("/api/v1/billing/limits", token)
     const revokedSnapshot = (revoked.body as { data: BillingSnapshot }).data
     const dispatches = try sync(() => cloud.fakes.seen.filter((request) => request.method === "POST" && request.path.endsWith(`/subscriptions/${subscriptionId}`)).length)
@@ -1200,6 +1206,23 @@ describe("Speech session funding (spec/cloud/services/speechRelay.md, \"Story: S
       try check(() => assert.deepStrictEqual([cappedMint.status, stillUnspent, outcome(expired), removed], [
         402, [{ consumed_at: null }], "403 speech_consent_required", []
       ]))
+    }
+  }))
+})
+
+describe("Plan catalog amounts on provider subscription reads", () => {
+  it.live("Read a provider subscription only at the catalog amount the deployment sells (spec/cloud/billing/plans.md, \"Story: Offer the paid plans as the provider sells them\"; spec/cloud/billing/subscriptions.md, \"Story: Keep my plan as the provider says it is\")", () => scoped(effect {
+    const { now, clock } = try subscriptionClock()
+    provide Clock.Clock = clock.clock {
+      const fake = try sync(() => createStripeFake({ now: () => now }))
+      const cloud = try testHttp([], fake.handler)
+      const { stripe, customerId } = try paidCheckout(cloud, fake, "org-catalog-amount", "plus_monthly")
+      const read = (amountCents: number) => promise(() => readStripeSubscription(stripe, {
+        STRIPE_PLAN: "plus_monthly", STRIPE_PRICE_ID: catalogPrices[0].priceId, STRIPE_PRODUCT_ID: catalogPrices[0].productId, STRIPE_AMOUNT_CENTS: amountCents, CLOUD_ENVIRONMENT: "staging"
+      }, customerId).then((read) => read.observation.plan, (error: unknown) => error instanceof Error ? error.message : String(error)))
+      const sold = try read(catalogPrices[0].unitAmount)
+      const otherAmount = try read(1_900)
+      try check(() => assert.deepStrictEqual([sold, otherAmount], ["plus_monthly", "Unexpected subscription catalog terms"]))
     }
   }))
 })

@@ -1,8 +1,11 @@
 # Plan catalog
 
 The plans the cloud sells, what each includes and the request rates each
-allows. The catalog (`v1`) is fixed in code: an operator changes it only with
-a release. Sources are develop
+allows. The plan keys, their order and their request rates (`v1`) are fixed
+in code. The name, monthly price and monthly allowance of each paid plan are
+the deployment's plan catalog: a profile may set them for each environment,
+and a profile that sets none sells today's catalog, Plus at $30 with $25
+included and Pro at $100 with $90 included. Sources are develop
 `packages/cloud/shared/src/lib/services/subscription-catalog.ts` (plans,
 prices, allowances), `org-rate-limits.ts` (rates per class) and
 `lib/voice-session/config.ts` (the realtime speech day). Downstream readers
@@ -21,18 +24,49 @@ which plan an organization has is `spec/cloud/billing/entitlements.md`.
 Free is what an account has without a subscription or a grant. Paid plans
 are sold monthly in US dollars, one seat, without trial. The shell renders
 the keys as `free`, `plus_monthly` and `pro_monthly`; an unknown key on the
-wire is refused by the schema before any spec sees it.
+wire is refused by the schema before any spec sees it. A plan's rank and
+request rates come from its key; its name, price and allowance come from the
+deployment's plan catalog, and the free plan's from no catalog.
 
 ```quint
 import types.* from "../shared/types"
 type PlanKey = Free | PlusMonthly | ProMonthly
 type PlanTerms = { name: str, rank: int, priceMicros: Micros, allowanceMicros: Micros, completionsRpm: int, standardRpm: int }
+type PlanCommercials = { name: str, priceMicros: Micros, allowanceMicros: Micros }
+type PlanCatalog = { plus: PlanCommercials, pro: PlanCommercials }
 pure val catalogVersion: str = "v1"
 pure val freePlan: PlanTerms = { name: "Free", rank: 0, priceMicros: 0, allowanceMicros: 0, completionsRpm: 60, standardRpm: 30 }
 pure val plusPlan: PlanTerms = { name: "Plus", rank: 1, priceMicros: 30000000, allowanceMicros: 25000000, completionsRpm: 120, standardRpm: 60 }
 pure val proPlan: PlanTerms = { name: "Pro", rank: 2, priceMicros: 100000000, allowanceMicros: 90000000, completionsRpm: 300, standardRpm: 120 }
-pure def termsOf(key: PlanKey): PlanTerms = if (key == ProMonthly) proPlan else if (key == PlusMonthly) plusPlan else freePlan
+pure def baseTermsOf(key: PlanKey): PlanTerms = if (key == ProMonthly) proPlan else if (key == PlusMonthly) plusPlan else freePlan
+pure def commercialsOf(t: PlanTerms): PlanCommercials = { name: t.name, priceMicros: t.priceMicros, allowanceMicros: t.allowanceMicros }
+pure val defaultCatalog: PlanCatalog = { plus: commercialsOf(plusPlan), pro: commercialsOf(proPlan) }
+pure def soldOf(planCatalog: PlanCatalog, key: PlanKey): PlanCommercials =
+  if (key == ProMonthly) planCatalog.pro else if (key == PlusMonthly) planCatalog.plus else commercialsOf(freePlan)
+pure def termsOf(planCatalog: PlanCatalog, key: PlanKey): PlanTerms = {
+  val base = baseTermsOf(key)
+  val sold = soldOf(planCatalog, key)
+  { ...base, name: sold.name, priceMicros: sold.priceMicros, allowanceMicros: sold.allowanceMicros }
+}
 pure def isPaid(key: PlanKey): bool = key != Free
+```
+
+### A plan catalog fits only when each paid plan has a name, costs whole cents and includes a positive allowance below its price, and Pro costs and includes more than Plus
+
+A profile whose catalog does not fit is refused before anything is served
+(`spec/cloud/deployment.md`); every rule below holds for every catalog that
+fits, and today's catalog fits.
+
+```quint
+pure def commercialsFit(c: PlanCommercials): bool =
+  c.name != "" and c.priceMicros > 0 and isWholeCents(c.priceMicros) and c.allowanceMicros > 0 and c.allowanceMicros < c.priceMicros
+pure def catalogFits(planCatalog: PlanCatalog): bool =
+  commercialsFit(planCatalog.plus) and commercialsFit(planCatalog.pro) and planCatalog.plus.name != planCatalog.pro.name
+  and planCatalog.plus.priceMicros < planCatalog.pro.priceMicros and planCatalog.plus.allowanceMicros < planCatalog.pro.allowanceMicros
+pure def lawTodaysCatalogFits(planCatalog: PlanCatalog): bool = planCatalog == defaultCatalog implies catalogFits(planCatalog)
+pure val planCatalogValues: Set[PlanCatalog] = Set(defaultCatalog,
+  { plus: { name: "Basic", priceMicros: 19000000, allowanceMicros: 15000000 }, pro: { name: "Premium", priceMicros: 99000000, allowanceMicros: 85000000 } },
+  { plus: { name: "Basic", priceMicros: 99000000, allowanceMicros: 85000000 }, pro: { name: "Premium", priceMicros: 19000000, allowanceMicros: 15000000 } })
 ```
 
 ### Only the free plan is free, and a paid plan costs whole cents each month
@@ -41,10 +75,10 @@ The wire carries the price as `amountCents`, so a price that is not a whole
 number of cents could not be sold as written.
 
 ```quint
-pure def priceOf(key: PlanKey): Micros = termsOf(key).priceMicros
-pure def amountCentsOf(key: PlanKey): int = centsOf(priceOf(key))
-pure def lawOnlyTheFreePlanIsFree(key: PlanKey): bool = (priceOf(key) == 0) iff not(isPaid(key))
-pure def lawPriceIsWholeCents(key: PlanKey): bool = isWholeCents(priceOf(key))
+pure def priceOf(planCatalog: PlanCatalog, key: PlanKey): Micros = termsOf(planCatalog, key).priceMicros
+pure def amountCentsOf(planCatalog: PlanCatalog, key: PlanKey): int = centsOf(priceOf(planCatalog, key))
+pure def lawOnlyTheFreePlanIsFree(planCatalog: PlanCatalog, key: PlanKey): bool = catalogFits(planCatalog) implies ((priceOf(planCatalog, key) == 0) iff not(isPaid(key)))
+pure def lawPriceIsWholeCents(planCatalog: PlanCatalog, key: PlanKey): bool = catalogFits(planCatalog) implies isWholeCents(priceOf(planCatalog, key))
 ```
 
 ### Every paid plan includes a monthly allowance smaller than its price, and the free plan includes none
@@ -54,32 +88,68 @@ The allowance is spent before credits and expires at the end of its period
 below the price means a plan never gives away more than it earns.
 
 ```quint
-pure def allowanceOf(key: PlanKey): Micros = termsOf(key).allowanceMicros
-pure def hasAllowance(key: PlanKey): bool = allowanceOf(key) > 0
-pure def lawAllowanceOnlyWithAPaidPlan(key: PlanKey): bool = hasAllowance(key) iff isPaid(key)
-pure def lawAllowanceBelowPrice(key: PlanKey): bool = allowanceOf(key) >= 0 and (isPaid(key) implies allowanceOf(key) < priceOf(key))
+pure def allowanceOf(planCatalog: PlanCatalog, key: PlanKey): Micros = termsOf(planCatalog, key).allowanceMicros
+pure def hasAllowance(planCatalog: PlanCatalog, key: PlanKey): bool = allowanceOf(planCatalog, key) > 0
+pure def lawAllowanceOnlyWithAPaidPlan(planCatalog: PlanCatalog, key: PlanKey): bool = catalogFits(planCatalog) implies (hasAllowance(planCatalog, key) iff isPaid(key))
+pure def lawAllowanceBelowPrice(planCatalog: PlanCatalog, key: PlanKey): bool =
+  catalogFits(planCatalog) implies (allowanceOf(planCatalog, key) >= 0 and (isPaid(key) implies allowanceOf(planCatalog, key) < priceOf(planCatalog, key)))
 ```
 
-### The plan list shows the paid plans only, cheapest first
+### The plan list shows the paid plans cheapest first, then Free
 
 The public plan list includes Plus and includes Pro when its provider price
-and product are configured in this deployment. Checkout and plan changes
-require a configured provider binding for their paid plans.
+and product are configured in this deployment, sorted by their amounts in the
+deployment's plan catalog, and then the Free plan, once, last. Free has no
+price and no allowance, so the list carries none for it. Checkout and plan
+changes require a configured provider binding for their paid plans, and Free
+has nothing to check out.
 
-The public plan list answers `{plans: [{key, name, amountCents, currency:
-"usd", interval: "month", allowance: {amountUsd}}]}`. `allowance.amountUsd`
-is `allowanceMicros` / 1,000,000 written as a decimal string with exactly six
-fraction digits (25000000 → `"25.000000"`).
+The public plan list answers `{plans: [...]}`. Each paid plan is `{key, name,
+amountCents, currency: "usd", interval: "month", allowance: {amountUsd}}`.
+`allowance.amountUsd` is `allowanceMicros` / 1,000,000 written as a decimal
+string with exactly six fraction digits (25000000 → `"25.000000"`). The Free
+plan is `{key: "free", name}` and nothing else. Names, amounts and allowances
+are the deployment's plan catalog. The order follows the amounts, not the
+keys, so it stays right for any catalog, including one that does not fit and
+that no deployment would serve.
 
 ```quint
-type PlanOffer = { key: PlanKey, name: str, amountCents: int, allowanceMicros: Micros }
+type OfferTerms = NoTerms | Terms({ amountCents: int, allowanceMicros: Micros })
+type PlanOffer = { key: PlanKey, name: str, terms: OfferTerms }
 pure val paidPlanKeys: List[PlanKey] = List(PlusMonthly, ProMonthly)
-pure def offerOf(key: PlanKey): PlanOffer = { key: key, name: termsOf(key).name, amountCents: amountCentsOf(key), allowanceMicros: allowanceOf(key) }
-pure val planOffers: List[PlanOffer] = paidPlanKeys.listMap(k => offerOf(k))
-pure def availablePlanOffers(proConfigured: bool): List[PlanOffer] =
-  if (proConfigured) planOffers else List(offerOf(PlusMonthly))
+pure def offerOf(planCatalog: PlanCatalog, key: PlanKey): PlanOffer =
+  if (isPaid(key)) { key: key, name: termsOf(planCatalog, key).name, terms: Terms({ amountCents: amountCentsOf(planCatalog, key), allowanceMicros: allowanceOf(planCatalog, key) }) }
+  else { key: Free, name: freePlan.name, terms: NoTerms }
+pure def offerAmount(offer: PlanOffer): int = {
+  val terms = offer.terms
+  match terms { | Terms(t) => t.amountCents | NoTerms => 0 }
+}
+pure def paidOffers(planCatalog: PlanCatalog, proConfigured: bool): List[PlanOffer] = {
+  val plus = offerOf(planCatalog, PlusMonthly)
+  val pro = offerOf(planCatalog, ProMonthly)
+  if (not(proConfigured)) List(plus) else if (offerAmount(pro) < offerAmount(plus)) List(pro, plus) else List(plus, pro)
+}
+pure def planOffers(planCatalog: PlanCatalog): List[PlanOffer] = paidOffers(planCatalog, true).append(offerOf(planCatalog, Free))
+pure def availablePlanOffers(planCatalog: PlanCatalog, proConfigured: bool): List[PlanOffer] =
+  paidOffers(planCatalog, proConfigured).append(offerOf(planCatalog, Free))
 pure def lawOnlyPaidPlansAreOffered(key: PlanKey): bool = paidPlanKeys.includes(key) iff isPaid(key)
-pure def lawOffersAreCheapestFirst(offerIndex: int): bool = (offerIndex >= 0 and offerIndex + 1 < planOffers.length()) implies planOffers.nthOr(offerIndex, offerOf(Free)).amountCents < planOffers.nthOr(offerIndex + 1, offerOf(Free)).amountCents
+pure def lawFreeIsOfferedLast(planCatalog: PlanCatalog, proConfigured: bool): bool = {
+  val offers = availablePlanOffers(planCatalog, proConfigured)
+  offers.nthOr(offers.length() - 1, offerOf(planCatalog, PlusMonthly)).key == Free
+}
+pure def lawFreeIsOfferedOnlyLast(planCatalog: PlanCatalog, proConfigured: bool, offerIndex: int): bool = {
+  val offers = availablePlanOffers(planCatalog, proConfigured)
+  (offerIndex >= 0 and offerIndex + 1 < offers.length()) implies offers.nthOr(offerIndex, offerOf(planCatalog, Free)).key != Free
+}
+pure def lawFreeHasNoTerms(planCatalog: PlanCatalog, key: PlanKey): bool = (offerOf(planCatalog, key).terms == NoTerms) iff not(isPaid(key))
+pure def lawPaidOffersAreCheapestFirst(planCatalog: PlanCatalog, proConfigured: bool, offerIndex: int): bool = {
+  val paid = paidOffers(planCatalog, proConfigured)
+  (offerIndex >= 0 and offerIndex + 1 < paid.length())
+    implies offerAmount(paid.nthOr(offerIndex, offerOf(planCatalog, Free))) <= offerAmount(paid.nthOr(offerIndex + 1, offerOf(planCatalog, Free)))
+}
+pure def lawOffersAreCheapestFirst(planCatalog: PlanCatalog, offerIndex: int): bool =
+  (catalogFits(planCatalog) and offerIndex >= 0 and offerIndex + 1 < planOffers(planCatalog).length() - 1)
+    implies offerAmount(planOffers(planCatalog).nthOr(offerIndex, offerOf(planCatalog, Free))) < offerAmount(planOffers(planCatalog).nthOr(offerIndex + 1, offerOf(planCatalog, Free)))
 pure val offerIndexValues = Set(0, 1)
 ```
 
@@ -91,8 +161,10 @@ pure val offerIndexValues = Set(0, 1)
 ### Plans rank free below Plus below Pro, and a higher rank costs more, includes a larger allowance and never allows fewer requests
 
 ```quint
-pure def rankOf(key: PlanKey): int = termsOf(key).rank
-pure def lawHigherRankIncludesMore(a: PlanKey, b: PlanKey): bool = rankOf(a) < rankOf(b) implies (priceOf(a) < priceOf(b) and allowanceOf(a) < allowanceOf(b) and termsOf(a).completionsRpm <= termsOf(b).completionsRpm and termsOf(a).standardRpm <= termsOf(b).standardRpm)
+pure def rankOf(key: PlanKey): int = baseTermsOf(key).rank
+pure def lawHigherRankIncludesMore(planCatalog: PlanCatalog, a: PlanKey, b: PlanKey): bool =
+  (catalogFits(planCatalog) and rankOf(a) < rankOf(b)) implies (priceOf(planCatalog, a) < priceOf(planCatalog, b) and allowanceOf(planCatalog, a) < allowanceOf(planCatalog, b)
+    and baseTermsOf(a).completionsRpm <= baseTermsOf(b).completionsRpm and baseTermsOf(a).standardRpm <= baseTermsOf(b).standardRpm)
 pure def lawRankIdentifiesThePlan(a: PlanKey, b: PlanKey): bool = rankOf(a) == rankOf(b) implies a == b
 ```
 
@@ -128,7 +200,7 @@ and speech. Credential, ingress, Maps and other service limits still apply.
 ```quint
 type RateClass = CompletionsRequests | StandardRequests
 pure val planRateWindow: Millis = millisPerMinute
-pure def requestsPerMinute(key: PlanKey, rateClass: RateClass): int = if (rateClass == CompletionsRequests) termsOf(key).completionsRpm else termsOf(key).standardRpm
+pure def requestsPerMinute(key: PlanKey, rateClass: RateClass): int = if (rateClass == CompletionsRequests) baseTermsOf(key).completionsRpm else baseTermsOf(key).standardRpm
 pure def planRateLimitName(rateClass: RateClass): str = if (rateClass == CompletionsRequests) "planCompletions" else "planStandard"
 pure def organizationRateApplies(complimentaryCompute: bool, computeRequest: bool): bool =
   not(complimentaryCompute and computeRequest)

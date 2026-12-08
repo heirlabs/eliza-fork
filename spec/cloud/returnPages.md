@@ -29,6 +29,7 @@ registration's display name: no query or fragment value appears on it.
 ```quint
 import types.* from "./shared/types"
 import deployment.* from "./deployment"
+import plans as P from "./billing/plans"
 import registry.* from "./nativeClients/registry"
 type PagePurpose = SignInPage | BillingPage | ConnectPage | ConnectedPage
 type AppLink = { target: ReturnUrl, androidPackage: str }
@@ -60,7 +61,7 @@ pure def showsReturnToApp(answer: PageAnswer): bool = match answer { | Shows(s) 
 pure def readOf(registry: List[Registration], readable: bool): RegistryRead = if (readable) ReadRegistry({ registrations: registry }) else UnreadableRegistry
 pure val rowValues: Set[EnvironmentProfile] = {
   val doc: LegalDocument = { title: "Terms", revision: "1", sections: List({ title: "Use", paragraphs: List("Plain text.") }) }
-  val row: EnvironmentProfile = { name: "Cloud", api: "https://api.one", web: "https://www.one", audience: "aud", mailSender: "m@one", databaseDigest: "d1", firstPartyOrigins: List("https://www.one"), capabilities: Set(BillingCapability), signIn: { mail: HttpsDelivery, sms: NoDelivery, google: GoogleOn }, terms: doc, privacy: doc }
+  val row: EnvironmentProfile = { name: "Cloud", api: "https://api.one", web: "https://www.one", audience: "aud", mailSender: "m@one", databaseDigest: "d1", firstPartyOrigins: List("https://www.one"), capabilities: Set(BillingCapability), signIn: { mail: HttpsDelivery, sms: NoDelivery, google: GoogleOn }, terms: doc, privacy: doc, planCatalog: P::defaultCatalog }
   Set(row).union(Set({ ...row, capabilities: Set(InferenceCapability) }))
 }
 pure def lawReturnToAppExactlyForAnEnabledWebReturn(row: EnvironmentProfile, registry: List[Registration], served: Environment, url: ReturnUrl, reported: str): bool =

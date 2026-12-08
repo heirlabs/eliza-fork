@@ -3,7 +3,7 @@ import { termsOf } from "../../gen/cloud__billing__plans.effect.vibe"
 import { issueEntitlement, type ClaimedStatus } from "../../gen/cloud__billing__entitlements.effect.vibe"
 import { json, owner, type Route } from "../http/routes.vibe"
 import { refused, type Refused } from "../http/refusal.vibe"
-import { capabilityOf, Deployment, type SecretMissing, type Capability } from "@elizaos/cloud"
+import { capabilityOf, Deployment, planCatalogOf, type SecretMissing, type Capability } from "@elizaos/cloud"
 import { newId } from "../shared/sealing.vibe"
 import type { RowCorrupt } from "../store/rows.vibe"
 import { Store, type StoreFailure, type Tx } from "../store/connection.vibe"
@@ -105,7 +105,7 @@ effect function signEntitlement(tx: Tx, caller: { readonly userId: string; reado
     iat: issued.issuedAt,
     exp: issued.expiresAt,
     ver: issued.ver,
-    plan: { id: wirePlanKey(issued.planKey), name: termsOf(issued.planKey).name, status: planStatuses[issued.status] },
+    plan: { id: wirePlanKey(issued.planKey), name: termsOf(planCatalogOf(deployment.settings), issued.planKey).name, status: planStatuses[issued.status] },
     plan_ends_at: issued.planEndsAt.tag === "AtSecond" ? issued.planEndsAt.second : null,
     services: entitledServices.filter((service) => issued.services.includes(capabilityOf[service])),
     plan_allowance: allowance.tag === "ClaimsAllowance"

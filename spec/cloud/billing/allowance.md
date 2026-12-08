@@ -29,7 +29,10 @@ Develop's app-scoped periods, trial claims and import entries are gone.
 
 A grant's last month may be partial: it gets the monthly allowance prorated
 by whole minutes of the full calendar month, rounded down; a month whose share
-rounds to nothing opens no period. A free plan opens nothing.
+rounds to nothing opens no period. A free plan opens nothing. The monthly
+allowance is the plan's in the deployment's plan catalog
+(`spec/cloud/billing/plans.md`), which the shell passes with each opening; a
+catalog that does not fit opens nothing.
 
 ```quint
 import types.* from "../shared/types"
@@ -47,34 +50,36 @@ pure def isGrantMonth(p: Period): bool = { val src = p.source
 pure def validWindow(startsAt: Millis, endsAt: Millis): bool = startsAt >= 0 and endsAt - startsAt >= millisPerMinute
 pure def periodOf(source: PeriodSource, planKey: PlanKey, startsAt: Millis, endsAt: Millis, granted: Micros): Period =
   { ...initial, phase: PeriodOpen, source: source, planKey: planKey, startsAt: startsAt, endsAt: endsAt, granted: granted, available: granted }
-pure def grantMonthAllowance(planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): Micros = {
+pure def grantMonthAllowance(planCatalog: PlanCatalog, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): Micros = {
   val fullMinutes = (fullEndsAt - startsAt) / millisPerMinute
   val coveredMinutes = (endsAt - startsAt) / millisPerMinute
   if (fullMinutes <= 0 or coveredMinutes <= 0) 0
-  else if (endsAt >= fullEndsAt) allowanceOf(planKey)
-  else allowanceOf(planKey) * coveredMinutes / fullMinutes
+  else if (endsAt >= fullEndsAt) allowanceOf(planCatalog, planKey)
+  else allowanceOf(planCatalog, planKey) * coveredMinutes / fullMinutes
 }
-pure def canOpenRenewal(p: Period, invoiceId: str, planKey: PlanKey, startsAt: Millis, endsAt: Millis): bool =
-  p.phase == PeriodUnopened and invoiceId != "" and isPaid(planKey) and validWindow(startsAt, endsAt)
-pure def openRenewal(p: Period, invoiceId: str, planKey: PlanKey, startsAt: Millis, endsAt: Millis): Period =
-  periodOf(RenewalInvoice({ invoiceId: invoiceId }), planKey, startsAt, endsAt, allowanceOf(planKey))
-pure def canOpenGrantMonth(p: Period, grantId: str, month: int, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): bool =
-  p.phase == PeriodUnopened and grantId != "" and month >= 0 and isPaid(planKey) and validWindow(startsAt, endsAt) and endsAt <= fullEndsAt and grantMonthAllowance(planKey, startsAt, endsAt, fullEndsAt) > 0
-pure def openGrantMonth(p: Period, grantId: str, month: int, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): Period =
-  periodOf(GrantMonth({ grantId: grantId, month: month }), planKey, startsAt, endsAt, grantMonthAllowance(planKey, startsAt, endsAt, fullEndsAt))
+pure def canOpenRenewal(p: Period, invoiceId: str, planKey: PlanKey, startsAt: Millis, endsAt: Millis, planCatalog: PlanCatalog): bool =
+  p.phase == PeriodUnopened and invoiceId != "" and isPaid(planKey) and validWindow(startsAt, endsAt) and catalogFits(planCatalog)
+pure def openRenewal(p: Period, invoiceId: str, planKey: PlanKey, startsAt: Millis, endsAt: Millis, planCatalog: PlanCatalog): Period =
+  periodOf(RenewalInvoice({ invoiceId: invoiceId }), planKey, startsAt, endsAt, allowanceOf(planCatalog, planKey))
+pure def canOpenGrantMonth(p: Period, grantId: str, month: int, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis, planCatalog: PlanCatalog): bool =
+  p.phase == PeriodUnopened and grantId != "" and month >= 0 and isPaid(planKey) and validWindow(startsAt, endsAt) and endsAt <= fullEndsAt
+  and catalogFits(planCatalog) and grantMonthAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt) > 0
+pure def openGrantMonth(p: Period, grantId: str, month: int, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis, planCatalog: PlanCatalog): Period =
+  periodOf(GrantMonth({ grantId: grantId, month: month }), planKey, startsAt, endsAt, grantMonthAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt))
 pure val invoiceIdValues = Set("in_1")
 pure val grantIdValues = Set("grant1")
 pure val monthValues = Set(0, 1)
 pure val startsAtValues = Set(0)
 pure val endsAtValues = Set(600000, 1200000)
 pure val fullEndsAtValues = Set(600000, 1200000)
-pure def lawGrantMonthNeverExceedsTheMonthlyAllowance(planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): bool =
-  (validWindow(startsAt, endsAt) and endsAt <= fullEndsAt) implies (grantMonthAllowance(planKey, startsAt, endsAt, fullEndsAt) >= 0 and grantMonthAllowance(planKey, startsAt, endsAt, fullEndsAt) <= allowanceOf(planKey))
+pure def lawGrantMonthNeverExceedsTheMonthlyAllowance(planCatalog: PlanCatalog, planKey: PlanKey, startsAt: Millis, endsAt: Millis, fullEndsAt: Millis): bool =
+  (catalogFits(planCatalog) and validWindow(startsAt, endsAt) and endsAt <= fullEndsAt)
+    implies (grantMonthAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt) >= 0 and grantMonthAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt) <= allowanceOf(planCatalog, planKey))
 pure def alwaysUnopenedPeriodIsEmpty(p: Period): bool = (p.phase == PeriodUnopened implies p == initial) and (p.phase != PeriodUnopened implies p.source != NoSource)
 pure def alwaysOpenedPeriodIsPaid(p: Period): bool = p.phase != PeriodUnopened implies (isPaid(p.planKey) and p.granted >= 1 and validWindow(p.startsAt, p.endsAt))
 pure def stepIdentityFixedOnceOpened(before: Period, after: Period): bool =
   before.phase != PeriodUnopened implies (after.source == before.source and after.startsAt == before.startsAt and after.endsAt == before.endsAt and after.granted == before.granted)
-pure def sometimesPartialGrantMonth(p: Period): bool = isGrantMonth(p) and p.granted < allowanceOf(p.planKey)
+pure def sometimesPartialGrantMonth(p: Period): bool = isGrantMonth(p) and p.granted < allowanceOf(defaultCatalog, p.planKey)
 ```
 
 ### Every micro-dollar of a period is available, held, spent, expired or clawed back, and together they are its grant plus its adjustment
@@ -160,31 +165,34 @@ pure def sometimesGrantMonthSuperseded(p: Period): bool = p.phase == PeriodClose
 
 The amount is `floor((target − previous) × minutesLeft / minutesInPeriod)`
 µUSD, from the proration instant of the reviewed quote
-(`spec/cloud/billing/subscriptionCommands.md`); counting minutes keeps the
-product under 2^53. Posted after the period ended, it expires at once.
+(`spec/cloud/billing/subscriptionCommands.md`), both allowances the plans'
+in the deployment's plan catalog; counting minutes keeps the product under
+2^53. Posted after the period ended, it expires at once.
 
 ```quint
-pure def upgradeAdjustment(previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis, effectiveAt: Millis): Micros = {
+pure def upgradeAdjustment(planCatalog: PlanCatalog, previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis, effectiveAt: Millis): Micros = {
   val totalMinutes = (endsAt - startsAt) / millisPerMinute
   val minutesLeft = (endsAt - effectiveAt) / millisPerMinute
   if (not(isUpgrade(previous, target)) or totalMinutes <= 0 or effectiveAt < startsAt or minutesLeft < 0) 0
-  else (allowanceOf(target) - allowanceOf(previous)) * minutesLeft / totalMinutes
+  else (allowanceOf(planCatalog, target) - allowanceOf(planCatalog, previous)) * minutesLeft / totalMinutes
 }
-pure def canAdjustForUpgrade(p: Period, target: PlanKey, effectiveAt: Millis, reviewed: Micros): bool =
+pure def canAdjustForUpgrade(p: Period, target: PlanKey, effectiveAt: Millis, reviewed: Micros, planCatalog: PlanCatalog): bool =
   isRenewal(p) and (p.phase == PeriodOpen or p.phase == PeriodExpired) and isUpgrade(p.planKey, target) and effectiveAt >= p.startsAt and effectiveAt < p.endsAt
-  and reviewed == upgradeAdjustment(p.planKey, target, p.startsAt, p.endsAt, effectiveAt)
-pure def adjustForUpgrade(p: Period, target: PlanKey, effectiveAt: Millis, reviewed: Micros, now: Millis): Period = {
+  and catalogFits(planCatalog) and reviewed == upgradeAdjustment(planCatalog, p.planKey, target, p.startsAt, p.endsAt, effectiveAt)
+pure def adjustForUpgrade(p: Period, target: PlanKey, effectiveAt: Millis, reviewed: Micros, now: Millis, planCatalog: PlanCatalog): Period = {
   val spendable = p.phase == PeriodOpen and now < p.endsAt
   { ...p, planKey: target, adjustment: p.adjustment + reviewed,
     available: if (spendable) p.available + reviewed else p.available,
     expired: if (spendable) p.expired else p.expired + reviewed }
 }
 pure val effectiveAtValues = Set(0, 300000, 599999)
-pure val reviewedValues = Set(0, 32500000, 65000000)
-pure def lawUpgradeAddsAtMostTheDifference(previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis, effectiveAt: Millis): bool =
-  upgradeAdjustment(previous, target, startsAt, endsAt, effectiveAt) >= 0 and (isUpgrade(previous, target) implies upgradeAdjustment(previous, target, startsAt, endsAt, effectiveAt) <= allowanceOf(target) - allowanceOf(previous))
-pure def lawUpgradeAtTheStartAddsTheWholeDifference(previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis): bool =
-  (isUpgrade(previous, target) and validWindow(startsAt, endsAt)) implies upgradeAdjustment(previous, target, startsAt, endsAt, startsAt) == allowanceOf(target) - allowanceOf(previous)
+pure val reviewedValues = Set(0, 32500000, 35000000, 65000000, 70000000)
+pure def lawUpgradeAddsAtMostTheDifference(planCatalog: PlanCatalog, previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis, effectiveAt: Millis): bool =
+  catalogFits(planCatalog) implies (upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, effectiveAt) >= 0
+    and (isUpgrade(previous, target) implies upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, effectiveAt) <= allowanceOf(planCatalog, target) - allowanceOf(planCatalog, previous)))
+pure def lawUpgradeAtTheStartAddsTheWholeDifference(planCatalog: PlanCatalog, previous: PlanKey, target: PlanKey, startsAt: Millis, endsAt: Millis): bool =
+  (isUpgrade(previous, target) and validWindow(startsAt, endsAt))
+    implies upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, startsAt) == allowanceOf(planCatalog, target) - allowanceOf(planCatalog, previous)
 pure def alwaysAdjustedOnlyByARenewal(p: Period): bool = p.adjustment > 0 implies isRenewal(p)
 pure def stepPlanNeverMovesDownMidPeriod(before: Period, after: Period): bool = rankOf(after.planKey) >= rankOf(before.planKey)
 pure def sometimesUpgradedMidPeriod(p: Period): bool = p.phase == PeriodOpen and p.adjustment > 0 and p.planKey == ProMonthly

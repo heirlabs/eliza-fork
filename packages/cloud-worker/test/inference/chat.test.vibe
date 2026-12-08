@@ -113,7 +113,7 @@ describe("WP5 Inference: chat completions", () => {
       try tx.query("ALTER TABLE grants DROP CONSTRAINT grants_personal_compute_stored_separately")
       for (const [id, user] of [["personal", owner.user.id], ["ordinary", null]] as const) {
         try tx.query("INSERT INTO grants (id, organization_id, family, plan_key, effective_from, effective_until, created_at, complimentary_compute_user) VALUES ($1,$2,$1,'pro_monthly',$3,NULL,$3,$4)", [id, owner.organizationId, now, user])
-        try openGrantMonths(tx, owner.organizationId, { id, planKey: "ProMonthly", effectiveFrom: now, effectiveUntil: null }, now)
+        try cloud.inside(openGrantMonths(tx, owner.organizationId, { id, planKey: "ProMonthly", effectiveFrom: now, effectiveUntil: null }, now))
       }
       try tx.query("DELETE FROM schema_migrations WHERE name IN ('0132_personal_compute_grants.sql', '0133_complimentary_offer_provenance.sql')")
       try tx.query("ALTER TABLE complimentary_compute_assignments DROP COLUMN claimed_grant_id")

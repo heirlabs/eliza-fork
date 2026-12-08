@@ -1,5 +1,5 @@
 // spec/cloud/billing/allowance.md, "Story: Spend my plan's allowance before my credits, and never carry it over"
-import type { CloudEnvironment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf, type CloudEnvironment } from "@elizaos/cloud"
 import { allowanceStatus, decodeAllowancePeriod, encodeAllowancePeriod } from "../shared/metering.vibe"
 import { toText, type Tx } from "../store/connection.vibe"
 import {
@@ -23,6 +23,8 @@ export type SubscriptionObservation = {
 }
 
 export error InvalidAllowancePeriod { key: string }
+/** A paid period would open where no deployment names the plan catalog, so its allowance is unknown. */
+export error PlanCatalogUnknown { key: string }
 
 export function renewalKey(environment: CloudEnvironment, invoiceId: string): string {
   return `renewal/${environment}/${invoiceId}`
@@ -72,7 +74,11 @@ export effect function settleSubscriptionAllowance(tx: Tx, org: string, subscrip
   const existing = try existingRenewalPeriod(tx, org, payment.id, environment)
   if (existing === undefined) {
     if (environment === undefined && payment.condition === "paid" && subscription.status === "active" && payment.startsAt <= now && now < payment.endsAt) {
-      try savePeriod(tx,org,key,initial,{type:"openRenewal",invoiceId:payment.id,planKey:plan,startsAt:payment.startsAt,endsAt:payment.endsAt},now)
+      // A reconcile of the legacy row format grants the deployment's catalog, and opens nothing without one.
+      const deployment = try Effect.serviceOption(Deployment)
+      if (Option.isNone(deployment)) throw new PlanCatalogUnknown({ key })
+      const planCatalog = planCatalogOf(deployment.value.settings)
+      try savePeriod(tx,org,key,initial,{type:"openRenewal",invoiceId:payment.id,planKey:plan,startsAt:payment.startsAt,endsAt:payment.endsAt,planCatalog},now)
     }
     return
   }

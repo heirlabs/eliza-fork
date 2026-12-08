@@ -2,6 +2,7 @@
 import { ConfigProvider, Effect, Layer } from "effect";
 import type { Driver, Options } from "../../gen/cloud__billing__allowance.conformance.ts";
 import type { Event, Period } from "../../gen/cloud__billing__allowance.ts";
+import type { PlanCatalog, PlanCommercials } from "../../gen/cloud__billing__plans.ts";
 import { adjustForUpgrade, changeInvoiceAllowance, closePeriods, grantMonthKey, openGrantMonth, openRenewal, sweepAllowance, type Closing, type PeriodStep } from "../../src/billing/allowance.vibe";
 import { InvalidAllowancePeriod, renewalKey } from "../../src/billing/stripe-ledger.vibe";
 import { Deployment, deploymentLayer, parseProfile } from "@elizaos/cloud";
@@ -27,6 +28,22 @@ async function run<A, E>(program: Effect.Effect<A, E, Store | Deployment>): Prom
 const deployed = <A, E>(body: (tx: Tx) => Effect.Effect<A, E, Deployment>) => Effect.gen(function* () {
   const settings = yield* Deployment;
   return yield* within((tx) => Effect.provideService(body(tx), Deployment, settings));
+});
+
+// The model prices in micros, the profile in cents; every catalog the model samples is in whole cents.
+const termsOf = (sold: PlanCommercials) => ({ name: sold.name, amountCents: Math.trunc(sold.priceMicros / 10_000), allowanceMicros: sold.allowanceMicros });
+
+// The model's event names the catalog the deployment sells; the shell reads it from the profile, so each step runs under a profile selling exactly that catalog.
+const sellingAt = <A, E>(planCatalog: PlanCatalog, body: (tx: Tx) => Effect.Effect<A, E, Deployment>) => Effect.gen(function* () {
+  const current = yield* Deployment;
+  const billing = current.settings.billing;
+  if (billing?.plans.pro_monthly === undefined) throw new Error("the test profile sells both paid plans");
+  const plans = {
+    plus_monthly: { ...billing.plans.plus_monthly, terms: termsOf(planCatalog.plus) },
+    pro_monthly: { ...billing.plans.pro_monthly, terms: termsOf(planCatalog.pro) },
+  };
+  const selling = { ...current, settings: { ...current.settings, billing: { ...billing, plans } } };
+  return yield* within((tx) => Effect.provideService(body(tx), Deployment, selling));
 });
 
 const must = <A>(what: string, done: Settled<A>): A => {
@@ -74,7 +91,7 @@ async function dispatch(key: string, event: Event): Promise<"accepted" | "refuse
     case "openRenewal": {
       const row = renewalKey(environment, event.invoiceId);
       return opened(key, row, async () => {
-        const result = await run(deployed((tx) => openRenewal(tx, organizationId, event, 0)));
+        const result = await run(sellingAt(event.planCatalog, (tx) => openRenewal(tx, organizationId, event, 0)));
         if (result.kind === "failed" && result.error instanceof InvalidAllowancePeriod && result.error.key === row &&
             period.source.tag === "RenewalInvoice" && period.source.invoiceId === event.invoiceId &&
             (period.startsAt !== event.startsAt || period.endsAt !== event.endsAt)) return "refused";
@@ -83,7 +100,7 @@ async function dispatch(key: string, event: Event): Promise<"accepted" | "refuse
     }
     case "openGrantMonth":
       return opened(key, grantMonthKey(event.grantId, event.month), async () => moved("opening a period", await run(
-        within((tx) => openGrantMonth(tx, organizationId, { id: event.grantId, planKey: event.planKey }, event, 0)),
+        sellingAt(event.planCatalog, (tx) => openGrantMonth(tx, organizationId, { id: event.grantId, planKey: event.planKey }, event, 0)),
       )));
     case "reserveHold":
     case "settleHold": {
@@ -100,7 +117,7 @@ async function dispatch(key: string, event: Event): Promise<"accepted" | "refuse
     case "close":
       return moved("closing", await run(within((tx) => closePeriods(tx, organizationId, closingOf(period, event), 0))));
     case "adjustForUpgrade":
-      return moved("adjusting for an upgrade", await run(within((tx) => adjustForUpgrade(tx, organizationId, event.target, event.effectiveAt, event.reviewed, event.now))));
+      return moved("adjusting for an upgrade", await run(sellingAt(event.planCatalog, (tx) => adjustForUpgrade(tx, organizationId, event.target, event.effectiveAt, event.reviewed, event.now))));
     case "clawBack":
     case "restore":
       return moved(event.type, await run(deployed((tx) => changeInvoiceAllowance(tx, { organizationId, invoiceId: invoiceOf(period) }, event,

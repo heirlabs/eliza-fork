@@ -4,7 +4,7 @@ import { canReview, parseState, recordScheduleReview, review, type Command } fro
 import { amountCentsOf } from "../../gen/cloud__billing__plans.effect.vibe"
 import { authenticate, type Caller } from "../http/request-auth.vibe"
 import { refused } from "../http/refusal.vibe"
-import { Deployment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf } from "@elizaos/cloud"
 import { bindPlanChange, previewPlanChange, previewUndoRenewal, readScheduleToConfigure, verifySchedulePreview, StripePlanBinding, StripeScheduleBinding } from "../providers/stripe.vibe"
 import { requestDigest } from "../shared/dispatch-once.vibe"
 import { newId } from "../shared/sealing.vibe"
@@ -124,8 +124,10 @@ export effect function reviewPlanChange(authorization: string | undefined, reque
   const targetKey = request.kind === "UndoCommand" ? (source === "free" ? undefined : source) : request.targetPlanKey
   if (targetKey === undefined) throw refused("BillingStateConflict")
   const target = parsePlanKey(targetKey)
-  const billing = (try Deployment).settings.billing
+  const settings = (try Deployment).settings
+  const billing = settings.billing
   if (billing === undefined) throw refused("CapabilityUnavailable")
+  const planCatalog = planCatalogOf(settings)
   if (target === undefined || target === "Free" ||
     (request.expectedSubscriptionRevision !== undefined &&
       (!Number.isSafeInteger(request.expectedSubscriptionRevision) || request.expectedSubscriptionRevision < 1))) throw refused("InvalidRequest")
@@ -139,7 +141,7 @@ export effect function reviewPlanChange(authorization: string | undefined, reque
   const reviewedAt = Math.floor((try Clock.currentTimeMillis) / 1000) * 1000
   const clocked = newPlanReview(reviewedAt)
   const quoteId = newId()
-  if (!canReview(clocked, subscription, request.kind, target, quoteId, 0, true)) throw refused("BillingStateConflict")
+  if (!canReview(clocked, subscription, request.kind, target, quoteId, 0, true, planCatalog)) throw refused("BillingStateConflict")
   const binding = bindPlanChange({
     subscriptionId: subscription.subscriptionId, customerId: subscription.customer.customerId,
     sourcePriceId: sourceBinding.priceId, targetPriceId: targetBinding.priceId,
@@ -149,16 +151,16 @@ export effect function reviewPlanChange(authorization: string | undefined, reque
   }
   const dueNow = effect {
     if (request.kind === "UndoCommand")
-      try previewUndoRenewal(subscription.subscriptionId, binding, subscription.periodEnd, amountCentsOf(target), stripeTimeout)
+      try previewUndoRenewal(subscription.subscriptionId, binding, subscription.periodEnd, amountCentsOf(planCatalog, target), stripeTimeout)
     else if (request.kind === "UpgradeCommand" || binding.scheduleId === null)
-      try previewPlanChange(subscription.subscriptionId, binding, { kind: "recurring", expectedCents: amountCentsOf(target) }, stripeTimeout)
+      try previewPlanChange(subscription.subscriptionId, binding, { kind: "recurring", expectedCents: amountCentsOf(planCatalog, target) }, stripeTimeout)
     return request.kind === "UpgradeCommand"
       ? try previewPlanChange(subscription.subscriptionId, binding, { kind: "proration", date: reviewedAt, periodEnd: subscription.periodEnd }, stripeTimeout)
       : 0
   } catch effect () => {
     throw refused("ProviderUnavailable", "NoReason", (try Clock.currentTimeMillis) + 5_000)
   }
-  const previewed = review(clocked, subscription, request.kind, target, quoteId, dueNow, true)
+  const previewed = review(clocked, subscription, request.kind, target, quoteId, dueNow, true, planCatalog)
   if (request.kind === "DowngradeCommand" && binding.scheduleId === undefined)
     throw refused("ProviderUnavailable", "NoReason", (try Clock.currentTimeMillis) + 5_000)
   const schedule = effect {
@@ -187,7 +189,7 @@ export effect function reviewPlanChange(authorization: string | undefined, reque
     if (current.revision !== command.expectedRevision || current.subscriptionId !== command.subscriptionId ||
       current.planKey !== terms.sourcePlanKey || current.periodStart !== terms.periodStart || current.periodEnd !== terms.periodEnd ||
       current.customer.tag !== "PinnedCustomer" || current.customer.customerId !== binding.customerId ||
-      !canReview(clocked, current, request.kind, target, quoteId, dueNow, true) || (try Clock.currentTimeMillis) >= terms.expiresAt)
+      !canReview(clocked, current, request.kind, target, quoteId, dueNow, true, planCatalog) || (try Clock.currentTimeMillis) >= terms.expiresAt)
       throw refused("BillingStateConflict")
     try saveReviewedPlanQuote(tx, caller, request.kind, { command, binding, schedule })
   })
