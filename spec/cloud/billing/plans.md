@@ -65,7 +65,8 @@ pure def catalogFits(planCatalog: PlanCatalog): bool =
   and planCatalog.plus.priceMicros < planCatalog.pro.priceMicros and planCatalog.plus.allowanceMicros < planCatalog.pro.allowanceMicros
 pure def lawTodaysCatalogFits(planCatalog: PlanCatalog): bool = planCatalog == defaultCatalog implies catalogFits(planCatalog)
 pure val planCatalogValues: Set[PlanCatalog] = Set(defaultCatalog,
-  { plus: { name: "Basic", priceMicros: 19000000, allowanceMicros: 15000000 }, pro: { name: "Premium", priceMicros: 99000000, allowanceMicros: 85000000 } })
+  { plus: { name: "Basic", priceMicros: 19000000, allowanceMicros: 15000000 }, pro: { name: "Premium", priceMicros: 99000000, allowanceMicros: 85000000 } },
+  { plus: { name: "Basic", priceMicros: 99000000, allowanceMicros: 85000000 }, pro: { name: "Premium", priceMicros: 19000000, allowanceMicros: 15000000 } })
 ```
 
 ### Only the free plan is free, and a paid plan costs whole cents each month
@@ -94,30 +95,61 @@ pure def lawAllowanceBelowPrice(planCatalog: PlanCatalog, key: PlanKey): bool =
   catalogFits(planCatalog) implies (allowanceOf(planCatalog, key) >= 0 and (isPaid(key) implies allowanceOf(planCatalog, key) < priceOf(planCatalog, key)))
 ```
 
-### The plan list shows the paid plans only, cheapest first
+### The plan list shows the paid plans cheapest first, then Free
 
 The public plan list includes Plus and includes Pro when its provider price
-and product are configured in this deployment. Checkout and plan changes
-require a configured provider binding for their paid plans.
+and product are configured in this deployment, sorted by their amounts in the
+deployment's plan catalog, and then the Free plan, once, last. Free has no
+price and no allowance, so the list carries none for it. Checkout and plan
+changes require a configured provider binding for their paid plans, and Free
+has nothing to check out.
 
-The public plan list answers `{plans: [{key, name, amountCents, currency:
-"usd", interval: "month", allowance: {amountUsd}}]}`. `allowance.amountUsd`
-is `allowanceMicros` / 1,000,000 written as a decimal string with exactly six
-fraction digits (25000000 → `"25.000000"`). Names, amounts and allowances
-are the deployment's plan catalog.
+The public plan list answers `{plans: [...]}`. Each paid plan is `{key, name,
+amountCents, currency: "usd", interval: "month", allowance: {amountUsd}}`.
+`allowance.amountUsd` is `allowanceMicros` / 1,000,000 written as a decimal
+string with exactly six fraction digits (25000000 → `"25.000000"`). The Free
+plan is `{key: "free", name}` and nothing else. Names, amounts and allowances
+are the deployment's plan catalog. The order follows the amounts, not the
+keys, so it stays right for any catalog, including one that does not fit and
+that no deployment would serve.
 
 ```quint
-type PlanOffer = { key: PlanKey, name: str, amountCents: int, allowanceMicros: Micros }
+type OfferTerms = NoTerms | Terms({ amountCents: int, allowanceMicros: Micros })
+type PlanOffer = { key: PlanKey, name: str, terms: OfferTerms }
 pure val paidPlanKeys: List[PlanKey] = List(PlusMonthly, ProMonthly)
 pure def offerOf(planCatalog: PlanCatalog, key: PlanKey): PlanOffer =
-  { key: key, name: termsOf(planCatalog, key).name, amountCents: amountCentsOf(planCatalog, key), allowanceMicros: allowanceOf(planCatalog, key) }
-pure def planOffers(planCatalog: PlanCatalog): List[PlanOffer] = paidPlanKeys.listMap(k => offerOf(planCatalog, k))
+  if (isPaid(key)) { key: key, name: termsOf(planCatalog, key).name, terms: Terms({ amountCents: amountCentsOf(planCatalog, key), allowanceMicros: allowanceOf(planCatalog, key) }) }
+  else { key: Free, name: freePlan.name, terms: NoTerms }
+pure def offerAmount(offer: PlanOffer): int = {
+  val terms = offer.terms
+  match terms { | Terms(t) => t.amountCents | NoTerms => 0 }
+}
+pure def paidOffers(planCatalog: PlanCatalog, proConfigured: bool): List[PlanOffer] = {
+  val plus = offerOf(planCatalog, PlusMonthly)
+  val pro = offerOf(planCatalog, ProMonthly)
+  if (not(proConfigured)) List(plus) else if (offerAmount(pro) < offerAmount(plus)) List(pro, plus) else List(plus, pro)
+}
+pure def planOffers(planCatalog: PlanCatalog): List[PlanOffer] = paidOffers(planCatalog, true).append(offerOf(planCatalog, Free))
 pure def availablePlanOffers(planCatalog: PlanCatalog, proConfigured: bool): List[PlanOffer] =
-  if (proConfigured) planOffers(planCatalog) else List(offerOf(planCatalog, PlusMonthly))
+  paidOffers(planCatalog, proConfigured).append(offerOf(planCatalog, Free))
 pure def lawOnlyPaidPlansAreOffered(key: PlanKey): bool = paidPlanKeys.includes(key) iff isPaid(key)
+pure def lawFreeIsOfferedLast(planCatalog: PlanCatalog, proConfigured: bool): bool = {
+  val offers = availablePlanOffers(planCatalog, proConfigured)
+  offers.nthOr(offers.length() - 1, offerOf(planCatalog, PlusMonthly)).key == Free
+}
+pure def lawFreeIsOfferedOnlyLast(planCatalog: PlanCatalog, proConfigured: bool, offerIndex: int): bool = {
+  val offers = availablePlanOffers(planCatalog, proConfigured)
+  (offerIndex >= 0 and offerIndex + 1 < offers.length()) implies offers.nthOr(offerIndex, offerOf(planCatalog, Free)).key != Free
+}
+pure def lawFreeHasNoTerms(planCatalog: PlanCatalog, key: PlanKey): bool = (offerOf(planCatalog, key).terms == NoTerms) iff not(isPaid(key))
+pure def lawPaidOffersAreCheapestFirst(planCatalog: PlanCatalog, proConfigured: bool, offerIndex: int): bool = {
+  val paid = paidOffers(planCatalog, proConfigured)
+  (offerIndex >= 0 and offerIndex + 1 < paid.length())
+    implies offerAmount(paid.nthOr(offerIndex, offerOf(planCatalog, Free))) <= offerAmount(paid.nthOr(offerIndex + 1, offerOf(planCatalog, Free)))
+}
 pure def lawOffersAreCheapestFirst(planCatalog: PlanCatalog, offerIndex: int): bool =
-  (catalogFits(planCatalog) and offerIndex >= 0 and offerIndex + 1 < planOffers(planCatalog).length())
-    implies planOffers(planCatalog).nthOr(offerIndex, offerOf(planCatalog, Free)).amountCents < planOffers(planCatalog).nthOr(offerIndex + 1, offerOf(planCatalog, Free)).amountCents
+  (catalogFits(planCatalog) and offerIndex >= 0 and offerIndex + 1 < planOffers(planCatalog).length() - 1)
+    implies offerAmount(planOffers(planCatalog).nthOr(offerIndex, offerOf(planCatalog, Free))) < offerAmount(planOffers(planCatalog).nthOr(offerIndex + 1, offerOf(planCatalog, Free)))
 pure val offerIndexValues = Set(0, 1)
 ```
 

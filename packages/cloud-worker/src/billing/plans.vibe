@@ -33,15 +33,23 @@ function usd(micros: number): string {
   return `${Math.floor(micros / 1_000_000)}.${String(micros % 1_000_000).padStart(6, "0")}`
 }
 
+export interface PaidPlanListed {
+  readonly key: PaidPlanKey
+  readonly name: string
+  readonly amountCents: number
+  readonly currency: "usd"
+  readonly interval: "month"
+  readonly allowance: { readonly amountUsd: string }
+}
+
+/** The Free plan has no price and no allowance, so the list carries neither. */
+export interface FreePlanListed {
+  readonly key: "free"
+  readonly name: string
+}
+
 export interface PlansAnswer {
-  readonly plans: ReadonlyArray<{
-    readonly key: WirePlanKey
-    readonly name: string
-    readonly amountCents: number
-    readonly currency: "usd"
-    readonly interval: "month"
-    readonly allowance: { readonly amountUsd: string }
-  }>
+  readonly plans: ReadonlyArray<PaidPlanListed | FreePlanListed>
 }
 
 export effect function plansAnswer(): PlansAnswer!Refused!Deployment {
@@ -49,14 +57,18 @@ export effect function plansAnswer(): PlansAnswer!Refused!Deployment {
   const billing = settings.billing
   if (billing === undefined) throw refused("CapabilityUnavailable")
   return {
-    plans: availablePlanOffers(planCatalogOf(settings), billing.plans.pro_monthly !== undefined).map((plan) => ({
-      key: wirePlanKey(plan.key),
-      name: plan.name,
-      amountCents: plan.amountCents,
-      currency: "usd",
-      interval: "month",
-      allowance: { amountUsd: usd(plan.allowanceMicros) }
-    }))
+    plans: availablePlanOffers(planCatalogOf(settings), billing.plans.pro_monthly !== undefined).map((plan): PaidPlanListed | FreePlanListed => {
+      const terms = plan.terms
+      if (terms.tag === "NoTerms") return { key: "free", name: plan.name }
+      return {
+        key: wirePlanKey(plan.key) as PaidPlanKey,
+        name: plan.name,
+        amountCents: terms.amountCents,
+        currency: "usd",
+        interval: "month",
+        allowance: { amountUsd: usd(terms.allowanceMicros) }
+      }
+    })
   }
 }
 

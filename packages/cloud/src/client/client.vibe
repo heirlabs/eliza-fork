@@ -52,16 +52,17 @@ export type Referral = typeof referralSchema.Type
 
 schema Applied { success: true }
 
-const Plans = Schema.Struct({
-  plans: Schema.Array(Schema.Struct({
-    key: paidPlanKey,
-    name: Schema.String,
-    amountCents: cents,
-    currency: Schema.Literal("usd"),
-    interval: Schema.Literal("month"),
-    allowance: Schema.Struct({ amountUsd: Schema.String })
-  }))
+const paidOffer = Schema.Struct({
+  key: paidPlanKey,
+  name: Schema.String,
+  amountCents: cents,
+  currency: Schema.Literal("usd"),
+  interval: Schema.Literal("month"),
+  allowance: Schema.Struct({ amountUsd: Schema.String })
 })
+/** The Free plan is listed by key and name only: it has no price and no allowance to show. */
+const freeOffer = Schema.Struct({ key: Schema.Literal("free"), name: Schema.String })
+const Plans = Schema.Struct({ plans: Schema.Array(Schema.Union([paidOffer, freeOffer])) })
 export type PlanOffer = typeof Plans.Type["plans"][number]
 
 schema EntitlementToken { entitlement: string }
