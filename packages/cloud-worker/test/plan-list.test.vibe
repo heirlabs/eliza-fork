@@ -1,0 +1,59 @@
+// spec/cloud/billing/plans.md, "Story: Offer the paid plans as the provider sells them"
+import { assert, describe, it } from "@effect/vitest"
+import { deploymentLayer, parseProfile } from "@elizaos/cloud"
+import { plansAnswer } from "../src/billing/plans.vibe"
+import { testProfile } from "./support/profile.ts"
+
+type Terms = { readonly name: string; readonly amountCents: number; readonly allowanceMicros: number }
+
+/** The plan list a deployment answers when its staging profile sells Plus and Pro at `terms` (today's catalog when there are none) and Pro unless `withoutPro`. */
+effect function listed(terms?: { readonly plus: Terms; readonly pro: Terms }, withoutPro = false) {
+  const parsed = try parseProfile(try Effect.try(() => testProfile("http://127.0.0.1:1")))
+  const staging = parsed.environments.staging
+  const billing = staging.billing!
+  const plans = billing.plans
+  // The terms go in after parsing: a catalog that does not fit is refused when a profile is read, but the list must still follow the amounts.
+  const profile = {
+    ...parsed,
+    environments: { ...parsed.environments, staging: { ...staging, billing: { ...billing, plans: {
+      plus_monthly: terms === undefined ? plans.plus_monthly : { ...plans.plus_monthly, terms: terms.plus },
+      ...(withoutPro ? {} : { pro_monthly: terms === undefined ? plans.pro_monthly! : { ...plans.pro_monthly!, terms: terms.pro } })
+    } } } }
+  }
+  provide deploymentLayer(profile, "staging") {
+    const answer = try plansAnswer()
+    return answer.plans.map((plan) => plan.key === "free" ? [plan.key, plan.name, "no terms"] : [plan.key, plan.name, plan.amountCents, plan.allowance.amountUsd])
+  }
+}
+
+const heirOS = { plus: { name: "heirOS Family", amountCents: 1900, allowanceMicros: 15_000_000 }, pro: { name: "heirOS Estate", amountCents: 9900, allowanceMicros: 85_000_000 } }
+const swapped = { plus: { name: "Plus", amountCents: 9900, allowanceMicros: 85_000_000 }, pro: { name: "Pro", amountCents: 1900, allowanceMicros: 15_000_000 } }
+const free = ["free", "Free", "no terms"]
+
+describe(`The plan list shows the paid plans cheapest first, then Free (spec/cloud/billing/plans.md, "Story: Offer the paid plans as the provider sells them")`, () => {
+  it.effect("lists today's catalog as Plus, Pro, then Free", () => effect {
+    const plans = try listed()
+    try Effect.try(() => assert.deepStrictEqual(plans, [["plus_monthly", "Plus", 3000, "25.000000"], ["pro_monthly", "Pro", 10000, "90.000000"], free]))
+  })
+
+  it.effect("lists the heirOS catalog as Family, Estate, then Free", () => effect {
+    const plans = try listed(heirOS)
+    try Effect.try(() => assert.deepStrictEqual(plans, [["plus_monthly", "heirOS Family", 1900, "15.000000"], ["pro_monthly", "heirOS Estate", 9900, "85.000000"], free]))
+  })
+
+  it.effect("shows Free exactly once and last, with no price or allowance, whether or not Pro is sold", () => effect {
+    for (const [terms, withoutPro] of [[undefined, false], [undefined, true], [heirOS, false], [heirOS, true], [swapped, false]] as const) {
+      const plans = try listed(terms, withoutPro)
+      try Effect.try(() => {
+        assert.deepStrictEqual(plans.filter((plan) => plan[0] === "free").length, 1)
+        assert.deepStrictEqual(plans[plans.length - 1], free)
+        assert.strictEqual(plans.length, withoutPro ? 2 : 3)
+      })
+    }
+  })
+
+  it.effect("still sorts the paid plans by catalog amount when the amounts swap", () => effect {
+    const plans = try listed(swapped)
+    try Effect.try(() => assert.deepStrictEqual(plans, [["pro_monthly", "Pro", 1900, "15.000000"], ["plus_monthly", "Plus", 9900, "85.000000"], free]))
+  })
+})

@@ -111,7 +111,8 @@ describe("WP0 Foundation", () => {
       [200, "journey-request-0001", "no-store", { email: true, sms: true, google: true }, {
         plans: [
           { key: "plus_monthly", name: "Plus", amountCents: 3000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } },
-          { key: "pro_monthly", name: "Pro", amountCents: 10000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } }
+          { key: "pro_monthly", name: "Pro", amountCents: 10000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } },
+          { key: "free", name: "Free" }
         ]
       }]
     ))
@@ -1460,7 +1461,7 @@ describe("WP3 Checkout (spec/cloud/billing/checkout.md, \"Story: Subscribe once,
     const providerRequests = cloud.fakes.seen.length
     const unavailable = try cloud.call(checkout, { json: { ...body, planKey: "pro_monthly" }, headers: owner.headers })
     try check(() => assert.deepStrictEqual([listed.status, listed.body, unavailable.status, unavailable.body, cloud.fakes.seen.length], [200, {
-      plans: [{ key: "plus_monthly", name: "Plus", amountCents: 3000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } }]
+      plans: [{ key: "plus_monthly", name: "Plus", amountCents: 3000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } }, { key: "free", name: "Free" }]
     }, 404, { error: "capability_unavailable", errorDescription: "Capability unavailable.", retryable: false }, providerRequests]))
     const open = try cloud.call(checkout, { json: body, headers: { ...owner.headers, "idempotency-key": idempotencyKey } })
     try check(() => assert.equal(open.status, 200, JSON.stringify(open.body)))
@@ -6492,7 +6493,8 @@ describe("Plan catalog from the deployment profile", () => {
       [200, {
         plans: [
           { key: "plus_monthly", name: "Basic", amountCents: 1900, currency: "usd", interval: "month", allowance: { amountUsd: "15.000000" } },
-          { key: "pro_monthly", name: "Premium", amountCents: 9900, currency: "usd", interval: "month", allowance: { amountUsd: "85.000000" } }
+          { key: "pro_monthly", name: "Premium", amountCents: 9900, currency: "usd", interval: "month", allowance: { amountUsd: "85.000000" } },
+          { key: "free", name: "Free" }
         ]
       }, "CatalogMismatch", "CatalogMismatch", "CatalogMismatch"]
     ))
