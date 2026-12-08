@@ -1690,7 +1690,7 @@ describe("WP3 Provider events (spec/cloud/billing/providerEvents.md, \"Story: Ap
       plan: "plus_monthly", status: "active", startsAt, endsAt, cancelAtPeriodEnd: false,
       latestInvoice: "PeriodInvoicePaid", payment: { id: invoiceId, startsAt, endsAt, condition: "paid" }
     }
-    try cloud.store.transaction((tx) => settleSubscriptionAllowance(tx, owner.organizationId, subscription, false, now))
+    try cloud.inside(cloud.store.transaction((tx) => cloud.inside(settleSubscriptionAllowance(tx, owner.organizationId, subscription, false, now))))
     const confirmed = try cloud.call("/api/v1/subscriptions/checkout/confirm", { json: { sessionId }, headers: owner.headers })
     try check(() => assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body)))
     try cloud.inside(cloud.store.transaction((tx) => cloud.inside(openRenewal(tx, other.organizationId, { invoiceId, planKey: "PlusMonthly", startsAt, endsAt }, now))))
@@ -5256,7 +5256,7 @@ describe("WP4 Subscriptions and entitlements: allowance", () => {
         cancelAtPeriodEnd: false, latestInvoice: "PeriodInvoicePaid",
         payment: { id: "in_worker_rollout", startsAt, endsAt, condition }
       }
-      return cloud.store.transaction((tx) => settleSubscriptionAllowance(tx, "org-worker-rollout", subscription, false, now))
+      return cloud.inside(cloud.store.transaction((tx) => cloud.inside(settleSubscriptionAllowance(tx, "org-worker-rollout", subscription, false, now))))
     }
     try observeWorker("paid")
     try observeWorker("disputed")
@@ -6532,6 +6532,24 @@ describe("Plan catalog from the deployment profile", () => {
     const reopened = try cloud.inside(cloud.store.transaction((tx) => cloud.inside(openRenewal(tx, "org-before", invoice, now))))
     const view = try cloud.store.transaction((tx) => allowanceView(tx, "org-before", now))
     try check(() => assert.deepStrictEqual([reopened.moved, reopened.period.granted, view?.granted], [false, 25_000_000, 25_000_000]))
+  }))
+
+  it.live("Open a legacy paid period at the deployment's allowance, and open none where no deployment names the catalog (spec/cloud/billing/allowance.md, \"Story: Spend my plan's allowance before my credits, and never carry it over\")", () => scoped(effect {
+    const cloud = try testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: soldPrices })
+    const now = try Clock.currentTimeMillis
+    const day = 24 * 3_600_000
+    const paidPlus = (invoiceId: string): SubscriptionObservation => ({
+      customerId: "cus_" + invoiceId, subscriptionId: "sub_" + invoiceId, plan: "plus_monthly", status: "active",
+      startsAt: now - day, endsAt: now + 29 * day, cancelAtPeriodEnd: false, latestInvoice: "PeriodInvoicePaid",
+      payment: { id: invoiceId, startsAt: now - day, endsAt: now + 29 * day, condition: "paid" }
+    })
+    try organization(cloud, "org-legacy-sold")
+    try organization(cloud, "org-legacy-bare")
+    try cloud.inside(cloud.store.transaction((tx) => cloud.inside(settleSubscriptionAllowance(tx, "org-legacy-sold", paidPlus("in_legacy_sold"), false, now))))
+    const sold = try cloud.store.transaction((tx) => allowanceView(tx, "org-legacy-sold", now))
+    const bare = try outcomeTag(cloud.store.transaction((tx) => settleSubscriptionAllowance(tx, "org-legacy-bare", paidPlus("in_legacy_bare"), false, now)))
+    const bareView = try cloud.store.transaction((tx) => allowanceView(tx, "org-legacy-bare", now))
+    try check(() => assert.deepStrictEqual([sold?.granted, bare, bareView?.granted], [15_000_000, "PlanCatalogUnknown", undefined]))
   }))
 
   it.live("Name the profile's plan in a signed entitlement (spec/cloud/billing/entitlements.md, \"Story: Read my plan without substituting another account or source\")", () => scoped(effect {
