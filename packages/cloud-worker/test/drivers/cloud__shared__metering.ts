@@ -4,6 +4,7 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import type { Driver, Options } from "../../gen/cloud__shared__metering.conformance.ts";
 import type { Event, FundingLane, Hold } from "../../gen/cloud__shared__metering.ts";
 import type { HoldKey } from "../../gen/cloud__shared__types.ts";
+import { defaultCatalog } from "../../gen/cloud__billing__plans.ts";
 import { addCredits, fundsRows, readFunds, stepFunds } from "../../src/billing/funds.vibe";
 import { assignSponsoredGrant, issueComplimentaryCompute } from "../../src/billing/grant-codes.vibe";
 import { laneFor } from "../../src/billing/policy.vibe";
@@ -83,7 +84,7 @@ async function fundOrganization(key: string, lane: FundingLane, allowanceAvailab
   if (lane === "Refused") return;
   const period = `period-${organizationId}`;
   const columns = (status: string) => () => ({ organization_id: organizationId, status, period_start: 0, period_end: periodEnd, updated_at: 0 });
-  const opened = must("opening the allowance period", await cloud.run(within((tx) => stepRow(tx, periodRows, period, { type: "openRenewal", invoiceId: "conformance", planKey: "ProMonthly", startsAt: 0, endsAt: periodEnd }, columns("open")))));
+  const opened = must("opening the allowance period", await cloud.run(within((tx) => stepRow(tx, periodRows, period, { type: "openRenewal", invoiceId: "conformance", planKey: "ProMonthly", startsAt: 0, endsAt: periodEnd, planCatalog: defaultCatalog }, columns("open")))));
   if (opened.state.available < allowanceAvailable) throw new Error(`no plan includes an allowance of ${allowanceAvailable}`);
   const spent = opened.state.available - allowanceAvailable;
   if (spent > 0) {

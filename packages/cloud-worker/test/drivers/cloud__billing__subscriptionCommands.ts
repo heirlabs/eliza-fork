@@ -106,7 +106,7 @@ async function dispatch(_key: string, event: Event, rawSender: unknown): Promise
     if (event.type === "confirm" && (position.kind === "quote" || position.kind === "empty")) {
       yield* seedSubscription(tx, event.sub, event.kind, now);
     }
-    const { state, out } = yield* stepPlanCommand(tx, organizationId, before, event, by, now);
+    const { state, out } = yield* Effect.provide(stepPlanCommand(tx, organizationId, before, event, by, now), deployment);
     let next: Position;
     if (state.phase === "NoCommand") {
       next = { kind: "empty", now: state.receipt.session.now };

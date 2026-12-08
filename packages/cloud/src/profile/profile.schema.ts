@@ -6,7 +6,7 @@ import { maxTokensPerSide } from "../../gen/cloud__services__models.ts";
 const pattern = (regex: RegExp) => Schema.String.check(Schema.isPattern(regex));
 const bounded = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 function text(maximum: number) {
-  const wire = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum), Schema.isPattern(/^[^\p{Cc}\p{Cf}]*\S[^\p{Cc}\p{Cf}]*$/u));
+  const wire = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum), Schema.isPattern(/^[^\p{Cc}\p{Cf}]*[^\s\p{Cc}\p{Cf}][^\p{Cc}\p{Cf}]*$/u));
   const words = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,32}(?: [A-Za-z0-9_-]{1,16})?$/), Schema.isMaxLength(maximum));
   const domain = Schema.declare(Schema.is(wire), {
     toCodecArbitrary: () => Schema.link<string>()(words, {
@@ -65,7 +65,14 @@ export const GoogleSettings = Schema.Struct({
   issuers: Schema.NonEmptyArray(pattern(/^(?:https:\/\/)?accounts\.google\.com$|^https?:\/\/[^\s/?#]+$/)),
 });
 
-export const PlanBinding = Schema.Struct({ priceId: pattern(/^price_[A-Za-z0-9]{1,250}$/), productId: pattern(/^prod_[A-Za-z0-9]{1,250}$/) });
+export const PlanTerms = Schema.Struct({ name: text(40), amountCents: bounded(1, 10_000_000), allowanceMicros: bounded(0, 100_000_000_000) });
+export type PlanTerms = typeof PlanTerms.Type;
+
+export const PlanBinding = Schema.Struct({
+  priceId: pattern(/^price_[A-Za-z0-9]{1,250}$/),
+  productId: pattern(/^prod_[A-Za-z0-9]{1,250}$/),
+  terms: Schema.optionalKey(PlanTerms),
+});
 
 export const BillingSettings = Schema.Struct({
   apiUrl: ProviderUrl,

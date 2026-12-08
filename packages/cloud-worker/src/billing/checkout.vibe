@@ -12,7 +12,8 @@ import { refused, type Refused } from "../http/refusal.vibe"
 import type { Signed } from "../http/request-auth.vibe"
 import { json, jsonBody, type Route, type RouteContext } from "../http/routes.vibe"
 import { readClient } from "../native-clients/registry.vibe"
-import { Deployment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf } from "@elizaos/cloud"
+import { amountCentsOf } from "../../gen/cloud__billing__plans.effect.vibe"
 import type { Sender } from "../../gen/_machine.ts"
 import {
   createCheckoutSession, createCustomer, expireCheckoutSession, providerReply, retrieveCheckoutSession,
@@ -137,6 +138,7 @@ effect function observeCheckout(customerId: string, plan: PaidPlanKey) {
     STRIPE_PRICE_ID: binding.priceId,
     STRIPE_PRODUCT_ID: binding.productId,
     STRIPE_PLAN: plan,
+    STRIPE_AMOUNT_CENTS: amountCentsOf(planCatalogOf(deployment.settings), plan === "plus_monthly" ? "PlusMonthly" : "ProMonthly"),
     CLOUD_ENVIRONMENT: deployment.environment
   }, customerId))).observation
 }

@@ -4,9 +4,9 @@ import {
   type CommandKind, type Event, type ProviderStatus, type Subscription, type SubscriptionStatus, type SubscriptionStep
 } from "../../gen/cloud__billing__subscriptions.effect.vibe"
 import { fileReceipt, type Proven } from "../../gen/_machine.ts"
-import { isUpgrade, type PlanKey } from "../../gen/cloud__billing__plans.effect.vibe"
+import { amountCentsOf, isUpgrade, type PlanKey } from "../../gen/cloud__billing__plans.effect.vibe"
 import type { Sweep } from "../http/routes.vibe"
-import { Deployment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf } from "@elizaos/cloud"
 import { foreign, Store, toInt, toText, type Row, type StoreFailure, type Tx } from "../store/connection.vibe"
 import { RowConflict, RowCorrupt } from "../store/rows.vibe"
 import { closePeriods, openRenewal } from "./allowance.vibe"
@@ -217,9 +217,10 @@ export effect function observeSubscription(tx: Tx, organizationId: string) {
   const customerId = toText((try tx.query("SELECT customer_id FROM subscriptions WHERE key = $1", [organizationId]))[0]?.customer_id)
   if (customerId === undefined) throw wrong("no provider customer is pinned")
   const key = try deployment.secret(billing.secretKeyEnv)
+  const planCatalog = planCatalogOf(deployment.settings)
   const catalog = (plan: PaidPlanKey, binding: typeof billing.plans.plus_monthly) => ({
     STRIPE_PRICE_ID: binding.priceId, STRIPE_PRODUCT_ID: binding.productId,
-    STRIPE_PLAN: plan, CLOUD_ENVIRONMENT: deployment.environment
+    STRIPE_PLAN: plan, STRIPE_AMOUNT_CENTS: amountCentsOf(planCatalog, plan === "plus_monthly" ? "PlusMonthly" : "ProMonthly"), CLOUD_ENVIRONMENT: deployment.environment
   })
   const plus = catalog("plus_monthly", billing.plans.plus_monthly)
   const pro = billing.plans.pro_monthly

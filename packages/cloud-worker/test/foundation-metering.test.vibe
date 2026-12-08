@@ -7,7 +7,7 @@ import { refusalBody } from "../src/http/refusal.vibe"
 import { activateFundingLease, activateSpeechDay, applyFundingReceipt, applyMapsFundingReturn, applySpeechDayReceipt, claimSpeechDay, fenceFundingLease, holdRows, issueFundingLease, lockLegacySpeechDay, markDispatched, periodRows, releaseFundingLease, releaseSpeechDay, renderHoldKey, renewFundingLease, reserve, reserveMapsFromLeaseIn, settle, sweepHolds, type FundingReceipt, type HoldOwner, type HoldKey, type MapsFundingReturn } from "../src/shared/metering.vibe"
 import { stepRow } from "../src/store/rows.vibe"
 import { dunningGrace, initial as noSubscription } from "../gen/cloud__billing__subscriptions.ts"
-import { realtimeSpeechPerDay, utcDayStart } from "../gen/cloud__billing__plans.effect.vibe"
+import { defaultCatalog, realtimeSpeechPerDay, utcDayStart } from "../gen/cloud__billing__plans.effect.vibe"
 import { Store } from "../src/store/store.vibe"
 import { signedCaller } from "./support/caller.vibe"
 import { createStripeFake, type SignedEvent } from "./support/fakes/stripe.ts"
@@ -48,7 +48,7 @@ effect function openPeriod(cloud: TestCloud, organizationId: string, planKey: "P
   const key = `period-${organizationId}`
   const end = endsAt ?? now + month
   const columns = () => ({ organization_id: organizationId, status: "open", period_start: now - minute, period_end: end, updated_at: now })
-  try cloud.store.transaction((tx) => stepRow(tx, periodRows, key, { type: "openRenewal", invoiceId: `invoice-${organizationId}`, planKey, startsAt: now - minute, endsAt: end }, columns))
+  try cloud.store.transaction((tx) => stepRow(tx, periodRows, key, { type: "openRenewal", invoiceId: `invoice-${organizationId}`, planKey, startsAt: now - minute, endsAt: end, planCatalog: defaultCatalog }, columns))
   return key
 }
 

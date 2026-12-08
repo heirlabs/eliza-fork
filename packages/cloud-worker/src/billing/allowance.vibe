@@ -2,7 +2,7 @@
 import { enabled, type Event, type Period, type Rejected } from "../../gen/cloud__billing__allowance.effect.vibe"
 import type { PlanKey } from "../../gen/cloud__billing__plans.effect.vibe"
 import type { Sweep } from "../http/routes.vibe"
-import { Deployment, type CloudEnvironment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf, type CloudEnvironment } from "@elizaos/cloud"
 import { allowanceStatus, periodRows, stepPeriod, type WireAllowanceState } from "../shared/metering.vibe"
 import { loadRow, RowCorrupt, stepRow, type RowConflict } from "../store/rows.vibe"
 import { type Row, Store, type StoreFailure, toInt, toText, type Tx } from "../store/connection.vibe"
@@ -123,10 +123,10 @@ export effect function openRenewal(tx: Tx, organizationId: string, invoice: Rene
       throw new InvalidAllowancePeriod({ key: existing.key })
     return { ...existing, moved: false }
   }
-  return try openOnce(tx, organizationId, renewalKey(deployment.environment, invoice.invoiceId), { type: "openRenewal", ...invoice }, now)
+  return try openOnce(tx, organizationId, renewalKey(deployment.environment, invoice.invoiceId), { type: "openRenewal", ...invoice, planCatalog: planCatalogOf(deployment.settings) }, now)
 }
 
-export effect function openGrantMonths(tx: Tx, organizationId: string, grant: GrantTerm, now: number): ReadonlyArray<PeriodStep>!(AllowanceFailure | PolicyUnreadable) {
+export effect function openGrantMonths(tx: Tx, organizationId: string, grant: GrantTerm, now: number): ReadonlyArray<PeriodStep>!(AllowanceFailure | PolicyUnreadable)!Deployment {
   try lockOrganization(tx, organizationId)
   if ((try readPolicy(tx, organizationId, now)).source === "FromSubscription") return []
   const opened: PeriodStep[] = []
@@ -137,8 +137,9 @@ export effect function openGrantMonths(tx: Tx, organizationId: string, grant: Gr
   return opened
 }
 
-export effect function openGrantMonth(tx: Tx, organizationId: string, grant: Pick<GrantTerm, "id" | "planKey">, window: GrantMonth, now: number): PeriodStep!AllowanceFailure {
-  return try openOnce(tx, organizationId, grantMonthKey(grant.id, window.month), { type: "openGrantMonth", grantId: grant.id, planKey: grant.planKey, ...window }, now)
+export effect function openGrantMonth(tx: Tx, organizationId: string, grant: Pick<GrantTerm, "id" | "planKey">, window: GrantMonth, now: number): PeriodStep!AllowanceFailure!Deployment {
+  const planCatalog = planCatalogOf((try Deployment).settings)
+  return try openOnce(tx, organizationId, grantMonthKey(grant.id, window.month), { type: "openGrantMonth", grantId: grant.id, planKey: grant.planKey, ...window, planCatalog }, now)
 }
 
 function closingPrefix(closing: Closing): string {
@@ -173,7 +174,8 @@ interface UpgradePeriod {
   readonly sourcePlanKey: PlanKey
 }
 
-export effect function adjustForUpgrade(tx: Tx, organizationId: string, target: PlanKey, effectiveAt: number, reviewed: number, now: number, period?: UpgradePeriod): PeriodStep!AllowanceFailure {
+export effect function adjustForUpgrade(tx: Tx, organizationId: string, target: PlanKey, effectiveAt: number, reviewed: number, now: number, period?: UpgradePeriod): PeriodStep!AllowanceFailure!Deployment {
+  const planCatalog = planCatalogOf((try Deployment).settings)
   try lockOrganization(tx, organizationId)
   const rows = try tx.query(
     `SELECT key FROM allowance_periods WHERE organization_id = $1 AND status IN ('open', 'expired')
@@ -186,7 +188,7 @@ export effect function adjustForUpgrade(tx: Tx, organizationId: string, target: 
   const key = toText((period !== undefined && rows.length !== 1 ? undefined : rows[0])?.key)
   const step = key === undefined
     ? { key: "", period: periodRows.initial, moved: false }
-    : try stepWhenEnabled(tx, key, { type: "adjustForUpgrade", target, effectiveAt, reviewed, now }, now)
+    : try stepWhenEnabled(tx, key, { type: "adjustForUpgrade", target, effectiveAt, reviewed, now, planCatalog }, now)
   if (!step.moved && reviewed > 0) {
     try annotateLogs(logWarning("an upgrade's reviewed allowance adjustment did not apply to a renewal period"), { organizationId, period: step.key, target, effectiveAt, reviewed })
   }
@@ -265,7 +267,7 @@ effect function expireEnded(store: Store.Shape, now: number): number!! {
   }
 }
 
-effect function openGrantsInForce(store: Store.Shape, now: number): number!! {
+effect function openGrantsInForce(store: Store.Shape, now: number): number!!Deployment {
   let opened = 0
   let after = ""
   while (true) {
@@ -293,7 +295,7 @@ effect function openGrantsInForce(store: Store.Shape, now: number): number!! {
   }
 }
 
-export effect function sweepAllowance(): { readonly expired: number; readonly opened: number }!!Store {
+export effect function sweepAllowance(): { readonly expired: number; readonly opened: number }!!(Store | Deployment) {
   const store = try Store
   const now = try Clock.currentTimeMillis
   const expired = try expireEnded(store, now)

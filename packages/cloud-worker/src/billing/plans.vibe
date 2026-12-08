@@ -1,10 +1,11 @@
 // spec/cloud/billing/plans.md, "Story: Offer the paid plans as the provider sells them"; spec/cloud/deployment.md, "Story: Configure a deployment from one reviewed profile"
 import { availablePlanOffers, requestsPerMinute, isPaid, type PlanKey, type RateClass } from "../../gen/cloud__billing__plans.effect.vibe"
 import { catalogProblem, type CatalogObservation, type ProviderPrice as ObservedPrice } from "../../gen/cloud__deployment.effect.vibe"
-import { Deployment, type EnvironmentProfile, type SecretMissing } from "@elizaos/cloud"
+import { Deployment, planCatalogOf, type EnvironmentProfile, type SecretMissing } from "@elizaos/cloud"
 import { refused, wireName, type Refused } from "../http/refusal.vibe"
 
 export type { PlanKey, RateClass }
+export { planCatalogOf }
 
 export error CatalogMismatch { plan: string; problem: string }
 
@@ -44,10 +45,11 @@ export interface PlansAnswer {
 }
 
 export effect function plansAnswer(): PlansAnswer!Refused!Deployment {
-  const billing = (try Deployment).settings.billing
+  const settings = (try Deployment).settings
+  const billing = settings.billing
   if (billing === undefined) throw refused("CapabilityUnavailable")
   return {
-    plans: availablePlanOffers(billing.plans.pro_monthly !== undefined).map((plan) => ({
+    plans: availablePlanOffers(planCatalogOf(settings), billing.plans.pro_monthly !== undefined).map((plan) => ({
       key: wirePlanKey(plan.key),
       name: plan.name,
       amountCents: plan.amountCents,
@@ -122,6 +124,6 @@ export effect function observeCatalog(): CatalogObservation!(CatalogMismatch | S
 
 export effect function checkCatalog(): void!(CatalogMismatch | SecretMissing)!(Deployment | HttpClient.HttpClient) {
   const deployment = try Deployment
-  const problem = catalogProblem(deployment.environment === "production" ? "Production" : "Staging", try observeCatalog())
+  const problem = catalogProblem(planCatalogOf(deployment.settings), deployment.environment === "production" ? "Production" : "Staging", try observeCatalog())
   if (problem.tag === "CatalogMismatch") throw new CatalogMismatch({ plan: wirePlanKey(problem.plan), problem: wireName(problem.mismatch) })
 }

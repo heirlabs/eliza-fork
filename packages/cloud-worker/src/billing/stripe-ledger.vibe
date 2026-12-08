@@ -1,5 +1,6 @@
 // spec/cloud/billing/allowance.md, "Story: Spend my plan's allowance before my credits, and never carry it over"
-import type { CloudEnvironment } from "@elizaos/cloud"
+import { Deployment, planCatalogOf, type CloudEnvironment } from "@elizaos/cloud"
+import { defaultCatalog } from "../../gen/cloud__billing__plans.effect.vibe"
 import { allowanceStatus, decodeAllowancePeriod, encodeAllowancePeriod } from "../shared/metering.vibe"
 import { toText, type Tx } from "../store/connection.vibe"
 import {
@@ -72,7 +73,10 @@ export effect function settleSubscriptionAllowance(tx: Tx, org: string, subscrip
   const existing = try existingRenewalPeriod(tx, org, payment.id, environment)
   if (existing === undefined) {
     if (environment === undefined && payment.condition === "paid" && subscription.status === "active" && payment.startsAt <= now && now < payment.endsAt) {
-      try savePeriod(tx,org,key,initial,{type:"openRenewal",invoiceId:payment.id,planKey:plan,startsAt:payment.startsAt,endsAt:payment.endsAt},now)
+      // A reconcile outside a deployment (the legacy row format) sells today's catalog.
+      const deployment = try Effect.serviceOption(Deployment)
+      const planCatalog = Option.isSome(deployment) ? planCatalogOf(deployment.value.settings) : defaultCatalog
+      try savePeriod(tx,org,key,initial,{type:"openRenewal",invoiceId:payment.id,planKey:plan,startsAt:payment.startsAt,endsAt:payment.endsAt,planCatalog},now)
     }
     return
   }
