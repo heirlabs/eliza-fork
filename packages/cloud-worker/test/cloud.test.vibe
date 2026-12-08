@@ -2525,7 +2525,7 @@ describe("WP7 Maps (spec/cloud/services/maps.md)", () => {
     const subscription = try subscribedTo(cloud, paid.organizationId, "cus_included_maps", now)
     const periodKey = "renewal/staging/in_included_maps"
     const period = try cloud.store.transaction((tx) => stepRow(tx, periodRows, periodKey, {
-      type: "openRenewal", invoiceId: "in_included_maps", planKey: subscription.planKey, startsAt: subscription.periodStart, endsAt: subscription.periodEnd
+      type: "openRenewal", invoiceId: "in_included_maps", planKey: subscription.planKey, startsAt: subscription.periodStart, endsAt: subscription.periodEnd, planCatalog: defaultCatalog
     }, () => ({ organization_id: paid.organizationId, status: "open", period_start: subscription.periodStart, period_end: subscription.periodEnd, updated_at: now })))
 
     const tilePath = "/api/v1/maps/tiles/0/0/0"
@@ -4916,7 +4916,7 @@ describe("WP4 Subscriptions and entitlements: entitlement", () => {
     const pro: Subscription = { ...noSubscription, status: "Active", subscriptionId: "sub_entitled", customer: { tag: "PinnedCustomer", customerId: "cus_entitled" }, planKey: "ProMonthly", periodStart: now - 1000, periodEnd, revision: 1 }
     const lapse = (status: "PastDue" | "Unpaid") => sql(cloud, "UPDATE subscriptions SET state = $1::jsonb WHERE key = 'org-entitled'", [JSON.stringify({ ...pro, status, dunning: { tag: "DunningSince", startedAt: now - 1000, endsAt: now - 1000 + dunningGrace } })])
     try sql(cloud, "INSERT INTO subscriptions (key, state, revision, status, plan_key, period_end, updated_at) VALUES ('org-entitled', $3::jsonb, 1, 'active', 'pro_monthly', $1, $2)", [periodEnd, now, JSON.stringify(pro)])
-    try cloud.store.transaction((tx) => stepRow(tx, periodRows, "renewal/staging/in_1", { type: "openRenewal", invoiceId: "in_1", planKey: "ProMonthly", startsAt: now - 1000, endsAt: resetsAt }, () => ({
+    try cloud.store.transaction((tx) => stepRow(tx, periodRows, "renewal/staging/in_1", { type: "openRenewal", invoiceId: "in_1", planKey: "ProMonthly", startsAt: now - 1000, endsAt: resetsAt, planCatalog: defaultCatalog }, () => ({
       organization_id: "org-entitled", status: "open", period_start: now - 1000, period_end: resetsAt, updated_at: now
     })))
     const paid = try entitlementClaims(cloud, token, keys)
@@ -4998,7 +4998,7 @@ describe("WP4 Subscriptions and entitlements: snapshot and invoices", () => {
 
     const subscription = try subscribedTo(cloud, organizationId, "cus_snapshot", now)
     const resetsAt = now + 20 * 60_000
-    try cloud.store.transaction((tx) => stepRow(tx, periodRows, "renewal/staging/in_snapshot", { type: "openRenewal", invoiceId: "in_snapshot", planKey: "PlusMonthly", startsAt: now - 1000, endsAt: resetsAt }, () => ({
+    try cloud.store.transaction((tx) => stepRow(tx, periodRows, "renewal/staging/in_snapshot", { type: "openRenewal", invoiceId: "in_snapshot", planKey: "PlusMonthly", startsAt: now - 1000, endsAt: resetsAt, planCatalog: defaultCatalog }, () => ({
       organization_id: organizationId, status: "open", period_start: now - 1000, period_end: resetsAt, updated_at: now
     })))
     const paid = try limitsOf(cloud, headers)
@@ -5320,7 +5320,7 @@ describe("WP4 Subscriptions and entitlements: allowance", () => {
     try cloud.inside(cloud.store.transaction((tx) => cloud.inside(openRenewal(tx, "org-upgrade", { invoiceId: "in_up", planKey: "PlusMonthly", startsAt: now - 10 * day, endsAt: now + 20 * day }, now))))
     const reviewed = Math.floor((90_000_000 - 25_000_000) * (20 * 24 * 60) / (30 * 24 * 60))
     const upgrade = effect (amount: number) => {
-      return try cloud.store.transaction((tx) => adjustForUpgrade(tx, "org-upgrade", "ProMonthly", now, amount, now))
+      return try cloud.store.transaction((tx) => cloud.inside(adjustForUpgrade(tx, "org-upgrade", "ProMonthly", now, amount, now)))
     }
     const wrong = try upgrade(reviewed + 1)
     const right = try upgrade(reviewed)
@@ -5330,9 +5330,9 @@ describe("WP4 Subscriptions and entitlements: allowance", () => {
     const closedRenewal = try cloud.store.transaction((tx) => allowanceView(tx, "org-upgrade", now))
     const lifetime = { id: "grant-life", planKey: "PlusMonthly", effectiveFrom: now - 1000, effectiveUntil: null } as const
     const monthly = { id: "grant-month", planKey: "PlusMonthly", effectiveFrom: now - 1000, effectiveUntil: addUtcMonths(now - 1000, 1) } as const
-    const life = try cloud.store.transaction((tx) => openGrantMonths(tx, "org-grants", lifetime, now))
-    const lifeAgain = try cloud.store.transaction((tx) => openGrantMonths(tx, "org-grants", lifetime, now))
-    const month = try cloud.store.transaction((tx) => openGrantMonths(tx, "org-grants", monthly, now))
+    const life = try cloud.store.transaction((tx) => cloud.inside(openGrantMonths(tx, "org-grants", lifetime, now)))
+    const lifeAgain = try cloud.store.transaction((tx) => cloud.inside(openGrantMonths(tx, "org-grants", lifetime, now)))
+    const month = try cloud.store.transaction((tx) => cloud.inside(openGrantMonths(tx, "org-grants", monthly, now)))
     const revoked = try cloud.store.transaction((tx) => closePeriods(tx, "org-grants", { kind: "GrantRevoked", grantId: "grant-life" }, now))
     const superseded = try cloud.store.transaction((tx) => closePeriods(tx, "org-grants", { kind: "SupersededByPaid" }, now))
     const statuses = try periodStatuses(cloud, "org-grants")
@@ -6389,3 +6389,171 @@ it.live('Read complete mail text, open the selected named attachment, watch for 
     },
   ))
 }, 120_000)
+
+import { defaultCatalog, type PlanCatalog } from "../gen/cloud__billing__plans.effect.vibe"
+import { canReview, review } from "../gen/cloud__billing__subscriptionCommands.effect.vibe"
+import { newPlanReview } from "../src/billing/plan-command-state.vibe"
+import { planCatalogOf } from "../src/billing/plans.vibe"
+
+const basicTerms = { name: "Basic", amountCents: 1_900, allowanceMicros: 15_000_000 }
+const premiumTerms = { name: "Premium", amountCents: 9_900, allowanceMicros: 85_000_000 }
+const soldPrices = [{ ...catalogPrices[0], unitAmount: 1_900 }, { ...catalogPrices[1], unitAmount: 9_900 }]
+const soldCatalog: PlanCatalog = {
+  plus: { name: "Basic", priceMicros: 19_000_000, allowanceMicros: 15_000_000 },
+  pro: { name: "Premium", priceMicros: 99_000_000, allowanceMicros: 85_000_000 }
+}
+
+type TermsEdit = { readonly name: string; readonly amountCents: number; readonly allowanceMicros: number } | undefined
+
+function soldAt(plus: TermsEdit, pro: TermsEdit): ProfileEdit {
+  return (profile) => {
+    const staging = profile.environments.staging
+    const plans = staging.billing.plans
+    return {
+      ...profile,
+      environments: {
+        ...profile.environments,
+        staging: {
+          ...staging,
+          billing: {
+            ...staging.billing,
+            plans: {
+              plus_monthly: plus === undefined ? plans.plus_monthly : { ...plans.plus_monthly, terms: plus },
+              pro_monthly: pro === undefined ? plans.pro_monthly : { ...plans.pro_monthly, terms: pro }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+effect function profileOutcome(edit: ProfileEdit) {
+  return try outcomeTag(parseProfile(try sync(() => edit(testProfile("http://127.0.0.1:9")))))
+}
+
+describe("Plan catalog from the deployment profile", () => {
+  it.live("Read the plan catalog from the profile, and today's catalog when the profile sets none (spec/cloud/billing/plans.md, \"Story: Offer the paid plans as the provider sells them\")", () => scoped(effect {
+    const unset = try parseProfile(try sync(() => testProfile("http://127.0.0.1:9")))
+    const sold = try parseProfile(try sync(() => soldAt(basicTerms, premiumTerms)(testProfile("http://127.0.0.1:9"))))
+    const plusOnly = try parseProfile(try sync(() => soldAt(basicTerms, undefined)(testProfile("http://127.0.0.1:9"))))
+    try check(() => assert.deepStrictEqual(
+      [planCatalogOf(unset.environments.staging), planCatalogOf(sold.environments.staging), planCatalogOf(sold.environments.production), planCatalogOf(plusOnly.environments.staging)],
+      [
+        { plus: { name: "Plus", priceMicros: 30_000_000, allowanceMicros: 25_000_000 }, pro: { name: "Pro", priceMicros: 100_000_000, allowanceMicros: 90_000_000 } },
+        soldCatalog,
+        defaultCatalog,
+        { plus: soldCatalog.plus, pro: defaultCatalog.pro }
+      ]
+    ))
+  }))
+
+  it.live("Refuse a profile whose plan includes an allowance not below its price, or whose higher plan costs or includes no more (spec/cloud/billing/plans.md, \"Story: Offer the paid plans as the provider sells them\"; spec/cloud/deployment.md, \"Story: Configure a deployment from one reviewed profile\")", () => scoped(effect {
+    const outcomes = {
+      sold: try profileOutcome(soldAt(basicTerms, premiumTerms)),
+      allowanceAtPrice: try profileOutcome(soldAt({ ...basicTerms, allowanceMicros: 19_000_000 }, premiumTerms)),
+      allowanceAbovePrice: try profileOutcome(soldAt({ ...basicTerms, allowanceMicros: 20_000_000 }, premiumTerms)),
+      noAllowance: try profileOutcome(soldAt({ ...basicTerms, allowanceMicros: 0 }, premiumTerms)),
+      higherIncludesLess: try profileOutcome(soldAt(basicTerms, { ...premiumTerms, allowanceMicros: 15_000_000 })),
+      higherCostsLess: try profileOutcome(soldAt(basicTerms, { ...premiumTerms, amountCents: 1_900 })),
+      sameName: try profileOutcome(soldAt(basicTerms, { ...premiumTerms, name: "Basic" })),
+      againstTheDefault: try profileOutcome(soldAt({ ...basicTerms, allowanceMicros: 95_000_000, amountCents: 99_900 }, undefined)),
+      emptyName: try profileOutcome(soldAt({ ...basicTerms, name: "" }, premiumTerms)),
+      longName: try profileOutcome(soldAt({ ...basicTerms, name: "x".repeat(41) }, premiumTerms)),
+      controlName: try profileOutcome(soldAt({ ...basicTerms, name: "Basic\u0007" }, premiumTerms)),
+      freePrice: try profileOutcome(soldAt({ ...basicTerms, amountCents: 0 }, premiumTerms)),
+      fractionalCents: try profileOutcome(soldAt({ ...basicTerms, amountCents: 19.5 }, premiumTerms))
+    }
+    try check(() => assert.deepStrictEqual(outcomes, {
+      sold: "ok",
+      allowanceAtPrice: "ProfileInvalid",
+      allowanceAbovePrice: "ProfileInvalid",
+      noAllowance: "ProfileInvalid",
+      higherIncludesLess: "ProfileInvalid",
+      higherCostsLess: "ProfileInvalid",
+      sameName: "ProfileInvalid",
+      againstTheDefault: "ProfileInvalid",
+      emptyName: "ProfileInvalid",
+      longName: "ProfileInvalid",
+      controlName: "ProfileInvalid",
+      freePrice: "ProfileInvalid",
+      fractionalCents: "ProfileInvalid"
+    }))
+  }))
+
+  it.live("Serve the profile's plan names, prices and allowances, and verify the provider sells them at the profile's amounts (spec/cloud/billing/plans.md, \"Story: Offer the paid plans as the provider sells them\"; spec/cloud/deployment.md, \"Story: Configure a deployment from one reviewed profile\")", () => scoped(effect {
+    const cloud = try testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: soldPrices })
+    const plans = try cloud.call("/api/v1/subscriptions/plans")
+    const atTodaysAmounts = try failureTag(testCloud({ edit: soldAt(basicTerms, premiumTerms) }))
+    const soldWithoutTerms = try failureTag(testCloud({ prices: soldPrices }))
+    const proAtTodaysAmount = try failureTag(testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: [soldPrices[0], catalogPrices[1]] }))
+    try check(() => assert.deepStrictEqual(
+      [plans.status, plans.body, atTodaysAmounts, soldWithoutTerms, proAtTodaysAmount],
+      [200, {
+        plans: [
+          { key: "plus_monthly", name: "Basic", amountCents: 1900, currency: "usd", interval: "month", allowance: { amountUsd: "15.000000" } },
+          { key: "pro_monthly", name: "Premium", amountCents: 9900, currency: "usd", interval: "month", allowance: { amountUsd: "85.000000" } }
+        ]
+      }, "CatalogMismatch", "CatalogMismatch", "CatalogMismatch"]
+    ))
+  }))
+
+  it.live("Grant the profile's allowance at renewal and add the profile's allowance difference on upgrade (spec/cloud/billing/allowance.md, \"Story: Get more allowance when I upgrade mid-period\"; spec/cloud/billing/allowance.md, \"Story: Spend my plan's allowance before my credits, and never carry it over\")", () => scoped(effect {
+    const cloud = try testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: soldPrices })
+    const now = try Clock.currentTimeMillis
+    const day = 24 * 3_600_000
+    try organization(cloud, "org-sold")
+    const opened = try cloud.inside(cloud.store.transaction((tx) => cloud.inside(openRenewal(tx, "org-sold", { invoiceId: "in_sold", planKey: "PlusMonthly", startsAt: now - 10 * day, endsAt: now + 20 * day }, now))))
+    const reviewed = Math.floor((85_000_000 - 15_000_000) * (20 * 24 * 60) / (30 * 24 * 60))
+    const todays = Math.floor((90_000_000 - 25_000_000) * (20 * 24 * 60) / (30 * 24 * 60))
+    const upgrade = effect (amount: number) => {
+      return try cloud.inside(cloud.store.transaction((tx) => cloud.inside(adjustForUpgrade(tx, "org-sold", "ProMonthly", now, amount, now))))
+    }
+    const atTodaysDifference = try upgrade(todays)
+    const atTheProfilesDifference = try upgrade(reviewed)
+    const view = try cloud.store.transaction((tx) => allowanceView(tx, "org-sold", now))
+    try check(() => assert.deepStrictEqual(
+      [opened.moved, opened.period.granted, atTodaysDifference.moved, atTheProfilesDifference.moved, view?.granted, view?.adjustment, view?.available],
+      [true, 15_000_000, false, true, 15_000_000, reviewed, 15_000_000 + reviewed]
+    ))
+  }))
+
+  it.live("Keep a period's granted allowance when the deployment later sells another catalog (spec/cloud/billing/allowance.md, \"Story: Spend my plan's allowance before my credits, and never carry it over\")", () => scoped(effect {
+    const cloud = try testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: soldPrices })
+    const now = try Clock.currentTimeMillis
+    const day = 24 * 3_600_000
+    const invoice = { invoiceId: "in_before", planKey: "PlusMonthly", startsAt: now - 10 * day, endsAt: now + 20 * day } as const
+    try organization(cloud, "org-before")
+    try cloud.store.transaction((tx) => stepRow(tx, periodRows, "renewal/staging/in_before", { type: "openRenewal", ...invoice, planCatalog: defaultCatalog }, () => ({
+      organization_id: "org-before", status: "open", period_start: invoice.startsAt, period_end: invoice.endsAt, updated_at: now
+    })))
+    const reopened = try cloud.inside(cloud.store.transaction((tx) => cloud.inside(openRenewal(tx, "org-before", invoice, now))))
+    const view = try cloud.store.transaction((tx) => allowanceView(tx, "org-before", now))
+    try check(() => assert.deepStrictEqual([reopened.moved, reopened.period.granted, view?.granted], [false, 25_000_000, 25_000_000]))
+  }))
+
+  it.live("Name the profile's plan in a signed entitlement (spec/cloud/billing/entitlements.md, \"Story: Read my plan without substituting another account or source\")", () => scoped(effect {
+    const cloud = try testCloud({ edit: soldAt(basicTerms, premiumTerms), prices: soldPrices })
+    const now = try Clock.currentTimeMillis
+    const token = try entitledDevice(cloud, "sold", now)
+    const published = try cloud.call("/api/v1/subscription/entitlement-keys")
+    const keys = (published.body as { readonly keys: ReadonlyArray<PublishedKey> }).keys
+    try sql(cloud, "INSERT INTO grants (id, organization_id, family, plan_key, effective_from, effective_until, created_at) VALUES ('grant-sold', 'org-sold', 'pilot', 'pro_monthly', $1, $2, $1)", [now - 1000, now + 10 * 60_000])
+    const granted = try entitlementClaims(cloud, token, keys)
+    try check(() => assert.deepStrictEqual(granted.plan, { id: "pro_monthly", name: "Premium", status: "active" }))
+  }))
+
+  it.live("Quote a plan change at the profile's price and allowance difference (spec/cloud/billing/subscriptionCommands.md, \"Story: Review a plan change before I confirm it\")", () => scoped(effect {
+    const now = 1_800_000_000_000
+    const periodEnd = now + 20 * 24 * 3_600_000
+    const sub: Subscription = { ...noSubscription, status: "Active", subscriptionId: "sub_sold", customer: { tag: "PinnedCustomer", customerId: "cus_sold" }, planKey: "PlusMonthly", periodStart: now - 10 * 24 * 3_600_000, periodEnd, revision: 1 }
+    const clocked = newPlanReview(now)
+    const upgrade = review(clocked, sub, "UpgradeCommand", "ProMonthly", "q_sold", 4_667, true, soldCatalog).quote
+    const downgrade = review(clocked, { ...sub, planKey: "ProMonthly" }, "DowngradeCommand", "PlusMonthly", "q_down", 0, true, soldCatalog).quote
+    const todays = review(clocked, sub, "UpgradeCommand", "ProMonthly", "q_today", 4_667, true, defaultCatalog).quote
+    try check(() => assert.deepStrictEqual(
+      [canReview(clocked, sub, "UpgradeCommand", "ProMonthly", "q_sold", 4_667, true, soldCatalog), upgrade.recurringCents, upgrade.adjustment, downgrade.recurringCents, downgrade.adjustment, todays.recurringCents, todays.adjustment],
+      [true, 9_900, Math.floor(70_000_000 * (20 * 24 * 60) / (30 * 24 * 60)), 1_900, 0, 10_000, Math.floor(65_000_000 * (20 * 24 * 60) / (30 * 24 * 60))]
+    ))
+  }))
+})

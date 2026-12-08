@@ -8,6 +8,7 @@ import { readStripeSubscription, stripeClient } from "../src/billing/stripe-obse
 import type { BillingSnapshot } from "../src/billing/snapshot.vibe"
 import { commandIdOf, type CommandView } from "../src/billing/commands.vibe"
 import { quoteOf, type Command } from "../gen/cloud__billing__subscriptionCommands.effect.vibe"
+import { defaultCatalog } from "../gen/cloud__billing__plans.effect.vibe"
 import { initial as initialSubscription } from "../gen/cloud__billing__subscriptions.effect.vibe"
 import { claim, initial as initialReceipt, prepare, receiveReply, send, type ProviderReply } from "../gen/cloud__shared__dispatchOnce.effect.vibe"
 import { requestDigest } from "../src/shared/dispatch-once.vibe"
@@ -499,7 +500,7 @@ effect function paidCheckout(cloud: HttpFixture, fake: StripeFake, organizationI
   const paid = try Effect.try(() => fake.completeSession(checkout.id))
   try check(() => assert.equal(paid.kind, "paid"))
   const readProvider = promise(() => readStripeSubscription(stripe, {
-    STRIPE_PLAN: plan, STRIPE_PRICE_ID: price.priceId, STRIPE_PRODUCT_ID: price.productId, CLOUD_ENVIRONMENT: "staging"
+    STRIPE_PLAN: plan, STRIPE_PRICE_ID: price.priceId, STRIPE_PRODUCT_ID: price.productId, STRIPE_AMOUNT_CENTS: price.unitAmount, CLOUD_ENVIRONMENT: "staging"
   }, customer.id))
   return { stripe, customerId: customer.id, subscriptionId: paid.subscription.id, checkoutId: checkout.id, readProvider }
 }
@@ -764,14 +765,14 @@ describe("Node subscriptions", () => {
       const historicalQuote = "quo_" + "a".repeat(32), reviewId = "quo_" + "b".repeat(32)
       const appliedId = "cmd_" + "c".repeat(32), undoId = "cmd_" + "e".repeat(32), currentId = "cmd_" + "7".repeat(32)
       const subscription = { ...initialSubscription, planKey: "PlusMonthly" as const, periodStart: now - 4 * minuteMs, periodEnd: now + 60 * minuteMs }
-      const quote = quoteOf(subscription, "UpgradeCommand", "ProMonthly", historicalQuote, 100, now - 1000)
+      const quote = quoteOf(defaultCatalog, subscription, "UpgradeCommand", "ProMonthly", historicalQuote, 100, now - 1000)
       const oldUpgrade = { phase: "Applied", kind: "UpgradeCommand", commandId: appliedId, subscriptionId: "sub_retained_plan",
         createdAt: now, expectedRevision: 2, resultRevision: 3, quote,
         receipt: subscriptionChangeReceipt(organization, user, appliedId, requestDigest({ kind: "UpgradeCommand", quoteId: historicalQuote }), now, { tag: "ShowsEffect" })
       } satisfies Omit<Command, "schedule">
       const oldUndo = { phase: "Running", kind: "UndoCommand", commandId: undoId, subscriptionId: "sub_retained_undo",
         createdAt: now - minuteMs, expectedRevision: 4, resultRevision: 0,
-        quote: quoteOf(subscription, "UndoCommand", "PlusMonthly", reviewId, 0, now - minuteMs - 1000),
+        quote: quoteOf(defaultCatalog, subscription, "UndoCommand", "PlusMonthly", reviewId, 0, now - minuteMs - 1000),
         receipt: subscriptionChangeReceipt(organization, user, undoId,
           requestDigest({ kind: "UndoCommand", subscriptionId: "sub_retained_undo", expectedRevision: 4, quoteId: reviewId }), now - minuteMs, { tag: "Unclear" })
       } satisfies Omit<Command, "schedule">
@@ -839,7 +840,7 @@ describe("Node subscriptions", () => {
       try retainedPlanHistory(cloud, now)
       const retainedKey = "already-confirmed"
       const retainedId = commandIdOf("org-upgrader", "upgrader", retainedKey)
-      const retainedQuote = quoteOf(original, "UpgradeCommand", "ProMonthly", "quo_" + "9".repeat(32), 100, now - minuteMs)
+      const retainedQuote = quoteOf(defaultCatalog, original, "UpgradeCommand", "ProMonthly", "quo_" + "9".repeat(32), 100, now - minuteMs)
       const retained = { phase: "Applied", kind: "UpgradeCommand", commandId: retainedId, subscriptionId: original.subscriptionId,
         createdAt: now - minuteMs, expectedRevision: original.revision, resultRevision: original.revision + 1, quote: retainedQuote,
         receipt: subscriptionChangeReceipt("org-upgrader", "upgrader", retainedId,
@@ -1200,6 +1201,23 @@ describe("Speech session funding (spec/cloud/services/speechRelay.md, \"Story: S
       try check(() => assert.deepStrictEqual([cappedMint.status, stillUnspent, outcome(expired), removed], [
         402, [{ consumed_at: null }], "403 speech_consent_required", []
       ]))
+    }
+  }))
+})
+
+describe("Plan catalog amounts on provider subscription reads", () => {
+  it.live("Read a provider subscription only at the catalog amount the deployment sells (spec/cloud/billing/plans.md, \"Story: Offer the paid plans as the provider sells them\"; spec/cloud/billing/subscriptions.md, \"Story: Keep my plan as the provider says it is\")", () => scoped(effect {
+    const { now, clock } = try subscriptionClock()
+    provide Clock.Clock = clock.clock {
+      const fake = try sync(() => createStripeFake({ now: () => now }))
+      const cloud = try testHttp([], fake.handler)
+      const { stripe, customerId } = try paidCheckout(cloud, fake, "org-catalog-amount", "plus_monthly")
+      const read = (amountCents: number) => promise(() => readStripeSubscription(stripe, {
+        STRIPE_PLAN: "plus_monthly", STRIPE_PRICE_ID: catalogPrices[0].priceId, STRIPE_PRODUCT_ID: catalogPrices[0].productId, STRIPE_AMOUNT_CENTS: amountCents, CLOUD_ENVIRONMENT: "staging"
+      }, customerId).then((read) => read.observation.plan, (error: unknown) => error instanceof Error ? error.message : String(error)))
+      const sold = try read(catalogPrices[0].unitAmount)
+      const otherAmount = try read(1_900)
+      try check(() => assert.deepStrictEqual([sold, otherAmount], ["plus_monthly", "Unexpected subscription catalog terms"]))
     }
   }))
 })
