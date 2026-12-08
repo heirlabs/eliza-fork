@@ -44,7 +44,10 @@ the models and their prices (`services/models`), their inference providers
 not `none`), the SMS countries (`identity/codeChallenges`), the Google client
 ids (`nativeClients/registry`, `identity/federatedSignIn`), the provider base
 URLs, and each paid plan's provider price and product id, which the catalog
-check below reads. An HTTPS inference provider names its base URL and API
+check below reads. Each paid plan may also set its name, monthly price in
+cents and monthly allowance in µUSD; together they are the environment's plan
+catalog (`spec/cloud/billing/plans.md`), today's catalog for any plan that
+sets none, and an environment whose catalog does not fit is refused. An HTTPS inference provider names its base URL and API
 key environment variable. A Workers AI inference provider identifies its
 transport with `kind: "workers-ai"` and names its Worker `binding`. Each
 provider has an `id` for the model catalog.
@@ -59,7 +62,7 @@ type GoogleSetup = GoogleOff | GoogleOn
 type SignInSetup = { mail: DeliveryAdapter, sms: DeliveryAdapter, google: GoogleSetup }
 type DocumentSection = { title: str, paragraphs: List[str] }
 type LegalDocument = { title: str, revision: str, sections: List[DocumentSection] }
-type EnvironmentProfile = { name: str, api: str, web: str, audience: str, mailSender: str, databaseDigest: str, firstPartyOrigins: List[str], capabilities: Set[Capability], signIn: SignInSetup, terms: LegalDocument, privacy: LegalDocument }
+type EnvironmentProfile = { name: str, api: str, web: str, audience: str, mailSender: str, databaseDigest: str, firstPartyOrigins: List[str], capabilities: Set[Capability], signIn: SignInSetup, terms: LegalDocument, privacy: LegalDocument, planCatalog: PlanCatalog }
 type Profile = { production: EnvironmentProfile, staging: EnvironmentProfile }
 pure def rowOf(p: Profile, environment: Environment): EnvironmentProfile = if (environment == Production) p.production else p.staging
 pure def otherEnvironment(environment: Environment): Environment = if (environment == Production) Staging else Production
@@ -70,7 +73,7 @@ pure def documentComplete(d: LegalDocument): bool =
   and d.sections.every(x => x.title != "" and x.paragraphs.length() > 0 and x.paragraphs.every(t => t != ""))
 pure def environmentAccepted(row: EnvironmentProfile, other: EnvironmentProfile): bool =
   row.name != "" and not(row.firstPartyOrigins.includes(other.api)) and not(row.firstPartyOrigins.includes(other.web))
-  and someMethodOffered(row.signIn) and documentComplete(row.terms) and documentComplete(row.privacy)
+  and someMethodOffered(row.signIn) and documentComplete(row.terms) and documentComplete(row.privacy) and catalogFits(row.planCatalog)
 pure def profileAccepted(p: Profile): bool = {
   val a = p.production
   val b = p.staging
@@ -80,7 +83,7 @@ pure def profileAccepted(p: Profile): bool = {
 }
 pure val pValues: Set[Profile] = {
   val doc: LegalDocument = { title: "Terms", revision: "1", sections: List({ title: "Use", paragraphs: List("Plain text.") }) }
-  val prod: EnvironmentProfile = { name: "Cloud", api: "https://api.one", web: "https://www.one", audience: "aud", mailSender: "m@one", databaseDigest: "d1", firstPartyOrigins: List("https://www.one"), capabilities: Set(InferenceCapability, SpeechCapability, MapsCapability, ManagedGoogleCapability, BillingCapability), signIn: { mail: HttpsDelivery, sms: HttpsDelivery, google: GoogleOn }, terms: doc, privacy: doc }
+  val prod: EnvironmentProfile = { name: "Cloud", api: "https://api.one", web: "https://www.one", audience: "aud", mailSender: "m@one", databaseDigest: "d1", firstPartyOrigins: List("https://www.one"), capabilities: Set(InferenceCapability, SpeechCapability, MapsCapability, ManagedGoogleCapability, BillingCapability), signIn: { mail: HttpsDelivery, sms: HttpsDelivery, google: GoogleOn }, terms: doc, privacy: doc, planCatalog: defaultCatalog }
   val stag: EnvironmentProfile = { ...prod, api: "https://api.two", web: "https://www.two", databaseDigest: "d2", firstPartyOrigins: List("https://www.two"), capabilities: Set(InferenceCapability), signIn: { mail: LoopbackDelivery, sms: LoopbackDelivery, google: GoogleOff } }
   Set({ production: prod, staging: stag })
     .union(Set({ production: prod, staging: { ...stag, databaseDigest: "d1" } }))
@@ -93,6 +96,7 @@ pure val pValues: Set[Profile] = {
     .union(Set({ production: prod, staging: { ...stag, signIn: { mail: NoDelivery, sms: NoDelivery, google: GoogleOff } } }))
     .union(Set({ production: { ...prod, terms: { ...doc, sections: List() } }, staging: stag }))
     .union(Set({ production: { ...prod, name: "" }, staging: stag }))
+    .union(Set({ production: { ...prod, planCatalog: { ...defaultCatalog, plus: { ...defaultCatalog.plus, allowanceMicros: 30000000 } } }, staging: stag }))
 }
 ```
 
@@ -123,7 +127,7 @@ pure def startProblem(p: Profile, environment: Environment, store: StoreKind, re
   else if (identity == OtherDatabase) DatabaseMismatch
   else if (seeded and environment != Staging) SeedOutsideStaging
   else if (usesLoopback(row) and not(loopbackAllowed(store))) LoopbackOutsidePglite
-  else if (row.capabilities.contains(BillingCapability)) catalogProblem(environment, catalog)
+  else if (row.capabilities.contains(BillingCapability)) catalogProblem(row.planCatalog, environment, catalog)
   else NoProblem
 }
 pure def canServe(p: Profile, environment: Environment, store: StoreKind, read: IdentityRead, seeded: bool, catalog: CatalogObservation): bool = startProblem(p, environment, store, read, seeded, catalog) == NoProblem
@@ -132,7 +136,7 @@ pure def lawAnInstanceNeverOpensTheOtherEnvironmentsDatabase(p: Profile, environ
   canServe(p, environment, store, read, seeded, catalog) implies read != ReadDigest({ digest: rowOf(p, otherEnvironment(environment)).databaseDigest })
 ```
 
-### Each paid plan's provider price must be active, in US dollars, the catalog amount, monthly, licensed, without trial, on its product and in the environment's mode
+### Each paid plan's provider price must be active, in US dollars, the amount of the environment's plan catalog, monthly, licensed, without trial, on its product and in the environment's mode
 
 The check runs at `serve` start and in `elizaos-cloud prices check`. A billing
 profile configures a price and product for Plus and may configure a second
@@ -153,34 +157,35 @@ type CatalogObservation = NoCatalog | ObservedPlus({ plus: ProviderPrice }) | Ob
 type PriceMismatch = PriceInactive | WrongCurrency | WrongAmount | WrongRecurrence | HasTrial | OtherProduct | WrongMode
 type PriceCheck = PriceFits | PriceRefused({ mismatch: PriceMismatch })
 pure def modeOf(environment: Environment): PriceMode = if (environment == Production) LivePrice else TestPrice
-pure def priceCheck(key: PlanKey, observed: ProviderPrice, environment: Environment): PriceCheck =
+pure def priceCheck(planCatalog: PlanCatalog, key: PlanKey, observed: ProviderPrice, environment: Environment): PriceCheck =
   if (not(observed.active and observed.productActive)) PriceRefused({ mismatch: PriceInactive })
   else if (observed.currency != Usd) PriceRefused({ mismatch: WrongCurrency })
-  else if (observed.amountCents != amountCentsOf(key)) PriceRefused({ mismatch: WrongAmount })
+  else if (observed.amountCents != amountCentsOf(planCatalog, key)) PriceRefused({ mismatch: WrongAmount })
   else if (observed.interval != OneMonth or observed.usage != Licensed or not(observed.perUnit)) PriceRefused({ mismatch: WrongRecurrence })
   else if (observed.trial) PriceRefused({ mismatch: HasTrial })
   else if (not(observed.sameProduct)) PriceRefused({ mismatch: OtherProduct })
   else if (observed.mode != modeOf(environment)) PriceRefused({ mismatch: WrongMode })
   else PriceFits
-pure def planProblem(key: PlanKey, observed: ProviderPrice, environment: Environment): StartProblem =
-  val checked = priceCheck(key, observed, environment)
+pure def planProblem(planCatalog: PlanCatalog, key: PlanKey, observed: ProviderPrice, environment: Environment): StartProblem =
+  val checked = priceCheck(planCatalog, key, observed, environment)
   match checked { | PriceRefused(r) => CatalogMismatch({ plan: key, mismatch: r.mismatch }) | PriceFits => NoProblem }
-pure def pricesProblem(environment: Environment, plusPrice: ProviderPrice, proPrice: ProviderPrice): StartProblem = {
-  val plus = planProblem(PlusMonthly, plusPrice, environment)
-  if (plus != NoProblem) plus else planProblem(ProMonthly, proPrice, environment)
+pure def pricesProblem(planCatalog: PlanCatalog, environment: Environment, plusPrice: ProviderPrice, proPrice: ProviderPrice): StartProblem = {
+  val plus = planProblem(planCatalog, PlusMonthly, plusPrice, environment)
+  if (plus != NoProblem) plus else planProblem(planCatalog, ProMonthly, proPrice, environment)
 }
-pure def catalogProblem(environment: Environment, catalog: CatalogObservation): StartProblem =
+pure def catalogProblem(planCatalog: PlanCatalog, environment: Environment, catalog: CatalogObservation): StartProblem =
   match catalog {
-    | Observed(c) => pricesProblem(environment, c.plus, c.pro)
-    | ObservedPlus(c) => planProblem(PlusMonthly, c.plus, environment)
+    | Observed(c) => pricesProblem(planCatalog, environment, c.plus, c.pro)
+    | ObservedPlus(c) => planProblem(planCatalog, PlusMonthly, c.plus, environment)
     | NoCatalog => CatalogMissing
   }
 pure val basePrice: ProviderPrice = { active: true, productActive: true, currency: Usd, amountCents: 3000, interval: OneMonth, usage: Licensed, perUnit: true, trial: false, sameProduct: true, mode: LivePrice }
 pure val observedValues: Set[ProviderPrice] =
   Set(basePrice).union(Set({ ...basePrice, amountCents: 10000 })).union(Set({ ...basePrice, mode: TestPrice })).union(Set({ ...basePrice, trial: true })).union(Set({ ...basePrice, currency: OtherCurrency }))
+    .union(Set({ ...basePrice, amountCents: 1900 })).union(Set({ ...basePrice, amountCents: 9900 }))
 pure val catalogValues: Set[CatalogObservation] = {
   val pro: ProviderPrice = { ...basePrice, amountCents: 10000 }
-  Set(NoCatalog).union(Set(Observed({ plus: basePrice, pro: pro }))).union(Set(Observed({ plus: { ...basePrice, mode: TestPrice }, pro: { ...pro, mode: TestPrice } }))).union(Set(Observed({ plus: pro, pro: pro }))).union(observedValues.map(price => ObservedPlus({ plus: price })))
+  Set(NoCatalog).union(Set(Observed({ plus: basePrice, pro: pro }))).union(Set(Observed({ plus: { ...basePrice, mode: TestPrice }, pro: { ...pro, mode: TestPrice } }))).union(Set(Observed({ plus: pro, pro: pro }))).union(Set(Observed({ plus: { ...basePrice, amountCents: 1900 }, pro: { ...basePrice, amountCents: 9900 } }))).union(observedValues.map(price => ObservedPlus({ plus: price })))
 }
 ```
 

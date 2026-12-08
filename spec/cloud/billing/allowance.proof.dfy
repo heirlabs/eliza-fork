@@ -1,24 +1,44 @@
-lemma lawGrantMonthNeverExceedsTheMonthlyAllowance_ensures(planKey: cloud__billing__plans_PlanKey, startsAt: int, endsAt: int, fullEndsAt: int)
-  ensures (lawGrantMonthNeverExceedsTheMonthlyAllowance(planKey, startsAt, endsAt, fullEndsAt) == true)
+lemma lawGrantMonthNeverExceedsTheMonthlyAllowance_ensures(planCatalog: cloud__billing__plans_PlanCatalog, planKey: cloud__billing__plans_PlanKey, startsAt: int, endsAt: int, fullEndsAt: int)
+  ensures (lawGrantMonthNeverExceedsTheMonthlyAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt) == true)
 {
   hide *;
   reveal lawGrantMonthNeverExceedsTheMonthlyAllowance, validWindow;
   reveal cloud__shared__types_millisPerMinute;
-  if validWindow(startsAt, endsAt) && endsAt <= fullEndsAt {
-    reveal grantMonthAllowance, cloud__billing__plans_allowanceOf, cloud__billing__plans_termsOf;
-    reveal cloud__billing__plans_freePlan, cloud__billing__plans_plusPlan, cloud__billing__plans_proPlan;
+  if cloud__billing__plans_catalogFits(planCatalog) && validWindow(startsAt, endsAt) && endsAt <= fullEndsAt {
+    reveal grantMonthAllowance;
     reveal quotient_cloud__billing__allowance;
     var minute := cloud__shared__types_millisPerMinute;
-    var monthly := cloud__billing__plans_allowanceOf(planKey);
+    var monthly := cloud__billing__plans_allowanceOf(planCatalog, planKey);
+    FittingAllowanceIsNotNegative(planCatalog, planKey);
     assert monthly >= 0;
     var covered := (endsAt - startsAt) / minute;
     var full := (fullEndsAt - startsAt) / minute;
     assert 0 < covered <= full;
     if endsAt < fullEndsAt {
       ProratedAllowanceBound(monthly, covered, full);
-      assert grantMonthAllowance(planKey, startsAt, endsAt, fullEndsAt) == monthly * covered / full;
+      assert grantMonthAllowance(planCatalog, planKey, startsAt, endsAt, fullEndsAt) == monthly * covered / full;
     }
   }
+}
+
+lemma FittingAllowanceIsNotNegative(planCatalog: cloud__billing__plans_PlanCatalog, planKey: cloud__billing__plans_PlanKey)
+  requires cloud__billing__plans_catalogFits(planCatalog)
+  ensures cloud__billing__plans_allowanceOf(planCatalog, planKey) >= 0
+{
+  hide *;
+  reveal cloud__billing__plans_allowanceOf, cloud__billing__plans_termsOf, cloud__billing__plans_soldOf, cloud__billing__plans_commercialsOf;
+  reveal cloud__billing__plans_freePlan, cloud__billing__plans_catalogFits, cloud__billing__plans_commercialsFit;
+}
+
+lemma FittingUpgradeAddsAllowance(planCatalog: cloud__billing__plans_PlanCatalog, previous: cloud__billing__plans_PlanKey, target: cloud__billing__plans_PlanKey)
+  requires cloud__billing__plans_catalogFits(planCatalog) && cloud__billing__plans_isUpgrade(previous, target)
+  ensures cloud__billing__plans_allowanceOf(planCatalog, target) - cloud__billing__plans_allowanceOf(planCatalog, previous) > 0
+{
+  hide *;
+  reveal cloud__billing__plans_isUpgrade, cloud__billing__plans_isPlanChange, cloud__billing__plans_isPaid, cloud__billing__plans_rankOf, cloud__billing__plans_baseTermsOf;
+  reveal cloud__billing__plans_freePlan, cloud__billing__plans_plusPlan, cloud__billing__plans_proPlan;
+  reveal cloud__billing__plans_allowanceOf, cloud__billing__plans_termsOf, cloud__billing__plans_soldOf, cloud__billing__plans_commercialsOf;
+  reveal cloud__billing__plans_catalogFits, cloud__billing__plans_commercialsFit;
 }
 
 lemma ProratedAllowanceBound(monthly: int, covered: int, full: int)
@@ -45,8 +65,8 @@ lemma ProratedAllowanceBound(monthly: int, covered: int, full: int)
   }
 }
 
-lemma lawUpgradeAddsAtMostTheDifference_ensures(previous: cloud__billing__plans_PlanKey, target: cloud__billing__plans_PlanKey, startsAt: int, endsAt: int, effectiveAt: int)
-  ensures (lawUpgradeAddsAtMostTheDifference(previous, target, startsAt, endsAt, effectiveAt) == true)
+lemma lawUpgradeAddsAtMostTheDifference_ensures(planCatalog: cloud__billing__plans_PlanCatalog, previous: cloud__billing__plans_PlanKey, target: cloud__billing__plans_PlanKey, startsAt: int, endsAt: int, effectiveAt: int)
+  ensures (lawUpgradeAddsAtMostTheDifference(planCatalog, previous, target, startsAt, endsAt, effectiveAt) == true)
 {
   hide *;
   reveal lawUpgradeAddsAtMostTheDifference, upgradeAdjustment;
@@ -55,11 +75,9 @@ lemma lawUpgradeAddsAtMostTheDifference_ensures(previous: cloud__billing__plans_
   var minute := cloud__shared__types_millisPerMinute;
   var total := quotient_cloud__billing__allowance((endsAt - startsAt), minute);
   var left := quotient_cloud__billing__allowance((endsAt - effectiveAt), minute);
-  if cloud__billing__plans_isUpgrade(previous, target) && total > 0 && effectiveAt >= startsAt && left >= 0 {
-    reveal cloud__billing__plans_isUpgrade, cloud__billing__plans_isPlanChange, cloud__billing__plans_isPaid, cloud__billing__plans_rankOf;
-    reveal cloud__billing__plans_allowanceOf, cloud__billing__plans_termsOf;
-    reveal cloud__billing__plans_freePlan, cloud__billing__plans_plusPlan, cloud__billing__plans_proPlan;
-    var difference := cloud__billing__plans_allowanceOf(target) - cloud__billing__plans_allowanceOf(previous);
+  if cloud__billing__plans_catalogFits(planCatalog) && cloud__billing__plans_isUpgrade(previous, target) && total > 0 && effectiveAt >= startsAt && left >= 0 {
+    var difference := cloud__billing__plans_allowanceOf(planCatalog, target) - cloud__billing__plans_allowanceOf(planCatalog, previous);
+    FittingUpgradeAddsAllowance(planCatalog, previous, target);
     assert difference > 0;
     assert total == (endsAt - startsAt) / minute;
     if endsAt - effectiveAt >= 0 {
@@ -71,7 +89,7 @@ lemma lawUpgradeAddsAtMostTheDifference_ensures(previous: cloud__billing__plans_
     assert 0 <= left <= total;
     ProratedAllowanceBound(difference, left, total);
     assert difference * left >= 0;
-    assert upgradeAdjustment(previous, target, startsAt, endsAt, effectiveAt) == difference * left / total;
+    assert upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, effectiveAt) == difference * left / total;
   }
 }
 

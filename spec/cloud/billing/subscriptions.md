@@ -188,7 +188,7 @@ adjusts its allowance instead (`spec/cloud/billing/subscriptionCommands.md`).
 ```quint
 pure def renewalOpens(before: Subscription, after: Subscription, e: SubscriptionEffect): bool = match e {
   | OpenRenewalPeriod(x) => x.invoiceId != before.lastRenewalInvoice and after.lastRenewalInvoice == x.invoiceId and after.status == Active
-      and A::canOpenRenewal(A::initial, x.invoiceId, x.planKey, x.startsAt, x.endsAt)
+      and A::canOpenRenewal(A::initial, x.invoiceId, x.planKey, x.startsAt, x.endsAt, defaultCatalog)
   | _ => true
 }
 pure def isRenewalOpening(e: SubscriptionEffect): bool = match e { | OpenRenewalPeriod(x) => true | _ => false }

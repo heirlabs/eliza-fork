@@ -60,18 +60,18 @@ pure def reviewFits(sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKe
   if (kind == Sub::UpgradeCommand) isUpgrade(sub.planKey, targetPlanKey) and dueNowCents >= 0
   else if (kind == Sub::DowngradeCommand) isDowngrade(sub.planKey, targetPlanKey) and dueNowCents == 0
   else kind == Sub::UndoCommand and targetPlanKey == sub.planKey and dueNowCents == 0
-pure def quoteOf(sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, now: Millis): QuoteTerms = {
+pure def quoteOf(planCatalog: PlanCatalog, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, now: Millis): QuoteTerms = {
   val effectiveAt = if (kind == Sub::UpgradeCommand) now else sub.periodEnd
-  { quoteId: quoteId, sourcePlanKey: sub.planKey, targetPlanKey: targetPlanKey, dueNowCents: dueNowCents, recurringCents: amountCentsOf(targetPlanKey),
+  { quoteId: quoteId, sourcePlanKey: sub.planKey, targetPlanKey: targetPlanKey, dueNowCents: dueNowCents, recurringCents: amountCentsOf(planCatalog, targetPlanKey),
     reviewedAt: now, effectiveAt: effectiveAt, expiresAt: if (now + quoteLifetime < sub.periodEnd) now + quoteLifetime else sub.periodEnd,
-    periodStart: sub.periodStart, periodEnd: sub.periodEnd, adjustment: A::upgradeAdjustment(sub.planKey, targetPlanKey, sub.periodStart, sub.periodEnd, effectiveAt) }
+    periodStart: sub.periodStart, periodEnd: sub.periodEnd, adjustment: A::upgradeAdjustment(planCatalog, sub.planKey, targetPlanKey, sub.periodStart, sub.periodEnd, effectiveAt) }
 }
-pure def canReview(c: Command, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, freshOwner: bool): bool =
+pure def canReview(c: Command, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, freshOwner: bool, planCatalog: PlanCatalog): bool =
   freshOwner and (c.phase == NoCommand or c.phase == Quoted) and quoteId != "" and Sub::alwaysSubscriptionHasIdPlanAndCustomer(sub)
   and sub.liveCommand == Sub::NoLiveCommand and Sub::commandEligible(sub, kind, sub.revision) and reviewFits(sub, kind, targetPlanKey, dueNowCents)
-  and nowOf(c) >= sub.periodStart and nowOf(c) < sub.periodEnd
-pure def review(c: Command, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, freshOwner: bool): Command =
-  { ...c, phase: Quoted, kind: kind, subscriptionId: sub.subscriptionId, expectedRevision: sub.revision, quote: quoteOf(sub, kind, targetPlanKey, quoteId, dueNowCents, nowOf(c)),
+  and nowOf(c) >= sub.periodStart and nowOf(c) < sub.periodEnd and catalogFits(planCatalog)
+pure def review(c: Command, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, freshOwner: bool, planCatalog: PlanCatalog): Command =
+  { ...c, phase: Quoted, kind: kind, subscriptionId: sub.subscriptionId, expectedRevision: sub.revision, quote: quoteOf(planCatalog, sub, kind, targetPlanKey, quoteId, dueNowCents, nowOf(c)),
     schedule: if (kind == Sub::DowngradeCommand) ScheduleReviewPending else NoScheduleWork }
 pure def canRecordScheduleReview(c: Command, observed: ScheduleReview): bool =
   c.phase == Quoted and c.schedule == ScheduleReviewPending and (match observed {
@@ -97,18 +97,26 @@ pure def sometimesQuoteExpiredUnconfirmed(c: Command): bool = c.phase == Quoted 
 
 The quote is good for at most 60 seconds, and never past the period end.
 An undo clears cancellation when applied while its quote's `effectiveAt`
-names the renewal time (`periodEnd`). Its allowance adjustment is
-`upgradeAdjustment` of `allowance.md` at the proration instant, and zero
-for a downgrade or an undo.
+names the renewal time (`periodEnd`). Its recurring price is the target
+plan's in the deployment's plan catalog, which the shell passes with the
+review, and its allowance adjustment is `upgradeAdjustment` of
+`allowance.md` at the proration instant under that catalog: never negative,
+and zero for a downgrade or an undo. The quote keeps the amounts it was
+reviewed at, so a later catalog never changes a quote already reviewed.
 
 ```quint
 pure def quoteFits(kind: Sub::CommandKind, q: QuoteTerms): bool =
-  q.expiresAt <= q.reviewedAt + quoteLifetime and q.recurringCents == amountCentsOf(q.targetPlanKey)
-  and q.adjustment == A::upgradeAdjustment(q.sourcePlanKey, q.targetPlanKey, q.periodStart, q.periodEnd, q.effectiveAt)
+  q.expiresAt <= q.reviewedAt + quoteLifetime and q.recurringCents > 0 and q.adjustment >= 0
+  and (kind != Sub::UpgradeCommand implies q.adjustment == 0)
   and (if (kind == Sub::UpgradeCommand) isUpgrade(q.sourcePlanKey, q.targetPlanKey) and q.effectiveAt == q.reviewedAt and q.dueNowCents >= 0
        else if (kind == Sub::DowngradeCommand) isDowngrade(q.sourcePlanKey, q.targetPlanKey) and q.effectiveAt == q.periodEnd and q.dueNowCents == 0
        else kind == Sub::UndoCommand and q.targetPlanKey == q.sourcePlanKey and q.effectiveAt == q.periodEnd and q.dueNowCents == 0)
 pure def alwaysQuoteIsTheReviewedEstimate(c: Command): bool = c.quote.quoteId != "" implies quoteFits(c.kind, c.quote)
+pure def lawAReviewQuotesTheCatalog(c: Command, sub: Sub::Subscription, kind: Sub::CommandKind, targetPlanKey: PlanKey, quoteId: str, dueNowCents: int, freshOwner: bool, planCatalog: PlanCatalog): bool = {
+  val q = review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog).quote
+  canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) implies
+    (q.recurringCents == amountCentsOf(planCatalog, targetPlanKey) and q.adjustment == A::upgradeAdjustment(planCatalog, q.sourcePlanKey, q.targetPlanKey, q.periodStart, q.periodEnd, q.effectiveAt))
+}
 ```
 
 ## Story: Change or cancel my plan without paying twice
@@ -413,8 +421,7 @@ pure def stepSlotFollowsTheCommand(before: Command, after: Command, out: List[Co
 ```quint
 pure def isAdjustment(e: CommandEffect): bool = match e { | AdjustAllowance(x) => true | _ => false }
 pure def adjustsAsQuoted(c: Command, e: CommandEffect): bool = match e {
-  | AdjustAllowance(x) => x.planKey == c.quote.targetPlanKey and x.effectiveAt == c.quote.effectiveAt
-      and x.reviewed == A::upgradeAdjustment(c.quote.sourcePlanKey, c.quote.targetPlanKey, c.quote.periodStart, c.quote.periodEnd, c.quote.effectiveAt)
+  | AdjustAllowance(x) => x.planKey == c.quote.targetPlanKey and x.effectiveAt == c.quote.effectiveAt and x.reviewed == c.quote.adjustment
   | _ => true
 }
 pure def stepAllowanceAdjustedOnceByAPaidUpgrade(before: Command, after: Command, out: List[CommandEffect]): bool =
