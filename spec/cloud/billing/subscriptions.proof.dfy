@@ -20,7 +20,7 @@ lemma reconcile_ensures(s: Subscription, subscriptionId: string, providerStatus:
       var opening := OpenRenewalPeriod(invoiceId, planKey, periodStart, periodEnd);
       assert !isEnded(status);
       assert after.state.lastRenewalInvoice == invoiceId && after.state.status == status;
-      assert cloud__billing__allowance_canOpenRenewal(cloud__billing__allowance_initial, invoiceId, planKey, periodStart, periodEnd);
+      assert cloud__billing__allowance_canOpenRenewal(cloud__billing__allowance_initial, invoiceId, planKey, periodStart, periodEnd, cloud__billing__plans_defaultCatalog);
       assert renewalOpens(s, after.state, opening) && isRenewalOpening(opening);
       assert after.out == [opening, SubscriptionEffect.PolicyChanged];
       assert opening in after.out;

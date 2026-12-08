@@ -97,3 +97,81 @@ lemma finish_ensures(c: Command, invoice: UpgradeInvoice, resultRevision: int)
     assert stepDowngradeScheduledOnApply(c, done.state, done.out);
   }
 }
+
+lemma review_ensures(c: Command, sub: cloud__billing__subscriptions_Subscription, kind: cloud__billing__subscriptions_CommandKind, targetPlanKey: cloud__billing__plans_PlanKey, quoteId: string, dueNowCents: int, freshOwner: bool, planCatalog: cloud__billing__plans_PlanCatalog)
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysQuoteIsTheReviewedEstimate(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysCommandIsWellFormed(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysConfigurationWaitsForItsSchedule(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysVerifiedAttachmentKeepsItsOrigin(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysReceiptIsSound(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> alwaysOutcomeFollowsTheReceipt(review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> stepStartedCommandIsFixed(c, review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> stepReceiptKeepsItsRules(c, "review", review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog)))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> stepSlotFollowsTheCommand(c, review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog), []))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> stepAllowanceAdjustedOnceByAPaidUpgrade(c, review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog), []))
+  ensures (inv(c) ==> canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) ==> stepDowngradeScheduledOnApply(c, review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog), []))
+{
+  if inv(c) && canReview(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog) {
+    var after := review(c, sub, kind, targetPlanKey, quoteId, dueNowCents, freshOwner, planCatalog);
+    var q := after.quote;
+    var effectiveAt := if kind.UpgradeCommand? then nowOf(c) else sub.periodEnd;
+    assert q == quoteOf(planCatalog, sub, kind, targetPlanKey, quoteId, dueNowCents, nowOf(c));
+    assert q.effectiveAt == effectiveAt;
+    CommandsUpgradeAdjustmentFits(planCatalog, sub.planKey, targetPlanKey, sub.periodStart, sub.periodEnd, effectiveAt);
+    assert q.adjustment >= 0;
+    assert !kind.UpgradeCommand? ==> !cloud__billing__plans_isUpgrade(sub.planKey, targetPlanKey);
+    assert !kind.UpgradeCommand? ==> q.adjustment == 0;
+    assert cloud__billing__plans_isPaid(targetPlanKey);
+    CommandsPaidPlanHasCents(planCatalog, targetPlanKey);
+    assert q.recurringCents > 0;
+    assert quoteFits(kind, q);
+    assert alwaysQuoteIsTheReviewedEstimate(after);
+  }
+}
+
+lemma CommandsUpgradeAdjustmentFits(planCatalog: cloud__billing__plans_PlanCatalog, previous: cloud__billing__plans_PlanKey, target: cloud__billing__plans_PlanKey, startsAt: int, endsAt: int, effectiveAt: int)
+  requires cloud__billing__plans_catalogFits(planCatalog)
+  ensures cloud__billing__allowance_upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, effectiveAt) >= 0
+  ensures !cloud__billing__plans_isUpgrade(previous, target) ==> cloud__billing__allowance_upgradeAdjustment(planCatalog, previous, target, startsAt, endsAt, effectiveAt) == 0
+{
+  var minute := cloud__shared__types_millisPerMinute;
+  var total := cloud__billing__allowance_quotient_cloud__billing__allowance(endsAt - startsAt, minute);
+  var left := cloud__billing__allowance_quotient_cloud__billing__allowance(endsAt - effectiveAt, minute);
+  if cloud__billing__plans_isUpgrade(previous, target) && total > 0 && effectiveAt >= startsAt && left >= 0 {
+    var difference := cloud__billing__plans_allowanceOf(planCatalog, target) - cloud__billing__plans_allowanceOf(planCatalog, previous);
+    assert previous.PlusMonthly? && target.ProMonthly?;
+    assert difference == planCatalog.pro.allowanceMicros - planCatalog.plus.allowanceMicros;
+    assert difference > 0;
+    var product := difference * left;
+    CommandsProductNotNegative(difference, left);
+    assert product >= 0;
+    assert cloud__billing__allowance_quotient_cloud__billing__allowance(product, total) == product / total;
+  }
+}
+
+lemma CommandsProductNotNegative(a: int, b: int)
+  requires a >= 0 && b >= 0
+  ensures a * b >= 0
+{
+}
+
+lemma CommandsPaidPlanHasCents(planCatalog: cloud__billing__plans_PlanCatalog, key: cloud__billing__plans_PlanKey)
+  requires cloud__billing__plans_catalogFits(planCatalog) && cloud__billing__plans_isPaid(key)
+  ensures cloud__billing__plans_amountCentsOf(planCatalog, key) > 0
+{
+  var sold := cloud__billing__plans_soldOf(planCatalog, key);
+  assert sold == planCatalog.plus || sold == planCatalog.pro;
+  assert cloud__billing__plans_commercialsFit(sold);
+  var price := sold.priceMicros;
+  assert cloud__billing__plans_priceOf(planCatalog, key) == price;
+  assert cloud__shared__types_microsPerCent == 10000;
+  assert price > 0;
+  var cents := cloud__shared__types_quotient_cloud__shared__types(price, 10000);
+  assert cents == price / 10000;
+  assert cloud__shared__types_remainder_cloud__shared__types(price, 10000) == 0;
+  assert price == 10000 * cents;
+  if cents <= 0 {
+    assert 10000 * cents <= 0;
+    assert false;
+  }
+}
